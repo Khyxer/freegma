@@ -37,6 +37,8 @@ pub(crate) enum Drag {
     /// Resizing a multi-selection: everything scales inside the union box.
     ResizeMany { handle: Handle, union: Rect, starts: Vec<(NodeId, Rect, Affine)>, gesture: String, targets: Vec<Rect> },
     Marquee { start: KPoint, current: KPoint },
+    /// Dragging children of an auto layout frame: reorder instead of moving.
+    Reorder { parent: NodeId, ids: Vec<NodeId>, index: Option<usize>, gesture: String },
     Text,
 }
 
@@ -66,6 +68,9 @@ pub struct Editor {
     guides: Vec<crate::snap::Guide>,
     /// Earliest pending timed re-render (highlight expiry, presence…).
     next_wake: Option<Instant>,
+    /// Whether the current page had no layers at the last render (first
+    /// content, e.g. from an agent, gets framed automatically).
+    page_was_empty: bool,
     /// Layers panel: collapsed containers and cached flattened rows.
     pub(crate) collapsed: std::collections::HashSet<NodeId>,
     pub(crate) collapse_gen: u64,
@@ -128,6 +133,7 @@ impl Editor {
             agents: HashMap::new(),
             guides: vec![],
             next_wake: None,
+            page_was_empty: false,
             collapsed: Default::default(),
             collapse_gen: 0,
             layer_rows: Rc::new(vec![]),
@@ -341,6 +347,19 @@ impl Editor {
         }).map(|hd| (*id, hd))
     }
 
+    /// Where dragged layers would land among an auto layout frame's flow,
+    /// from the cursor position (page coords).
+    fn flow_index(&self, parent: NodeId, moving: &[NodeId], p: KPoint) -> usize {
+        let e = self.engine.borrow();
+        let doc = e.document();
+        let horizontal = doc.get(parent).is_some_and(|n| n.props.layout_mode == fg_model::LayoutMode::Horizontal);
+        flow_siblings(doc, parent, moving)
+            .iter()
+            .filter_map(|id| doc.page_bounds(*id))
+            .filter(|b| if horizontal { b.center().x < p.x } else { b.center().y < p.y })
+            .count()
+    }
+
     /// Rectangles (page coords) to snap to: visible siblings under `parent`
     /// except `exclude`, plus the parent frame itself.
     fn snap_targets(&self, parent: NodeId, exclude: &[NodeId]) -> Vec<Rect> {
@@ -515,6 +534,7 @@ impl Editor {
                 };
                 self.run_merged(json!({"command": "update_nodes", "updates": updates}), Some("nudge"), cx);
             }
+            "a" if m.shift && !ctrl && !sel.is_empty() => self.add_auto_layout(cx),
             "1" if m.shift => self.fit(),
             "2" if m.shift => {
                 self.fit();
@@ -599,6 +619,65 @@ impl Editor {
             let new: Vec<NodeId> = r["created"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()?.parse().ok()).collect();
             self.engine.borrow_mut().select(new);
         }
+    }
+
+    /// Shift+A: turn the selected frame into an auto layout frame, or wrap
+    /// the selection in a new one. Direction and spacing are inferred from
+    /// the current arrangement (like Figma).
+    pub(crate) fn add_auto_layout(&mut self, cx: &mut Context<Self>) {
+        let gesture = self.next_gesture("autolayout");
+        let target = {
+            let e = self.engine.borrow();
+            match e.selection() {
+                [id] if e.document().get(*id).is_some_and(|n| n.kind == NodeKind::Frame && n.props.layout_mode == fg_model::LayoutMode::None) => Some(*id),
+                _ => None,
+            }
+        };
+        let (frame, wrapped) = match target {
+            Some(f) => (f, false),
+            None => {
+                let ids: Vec<String> = self.engine.borrow().selection().iter().map(|s| s.to_string()).collect();
+                let Some(r) = self.run_merged(json!({"command": "group_nodes", "ids": ids, "type": "FRAME", "name": "Frame"}), Some(&gesture), cx) else { return };
+                let Some(id) = r["id"].as_str().and_then(|s| s.parse::<NodeId>().ok()) else { return };
+                (id, true)
+            }
+        };
+        let (mode, spacing) = {
+            let e = self.engine.borrow();
+            let doc = e.document();
+            let kids: Vec<Rect> = doc.get(frame).map(|n| n.children.clone()).unwrap_or_default().iter().filter_map(|c| doc.get(*c)).map(|n| Rect::new(n.props.x, n.props.y, n.props.x + n.props.width, n.props.y + n.props.height)).collect();
+            let span = |f: fn(&Rect) -> (f64, f64)| kids.iter().map(f).fold((f64::MAX, f64::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let (x0, x1) = span(|r| (r.x0, r.x1));
+            let (y0, y1) = span(|r| (r.y0, r.y1));
+            let vertical = (y1 - y0) >= (x1 - x0);
+            let mut sorted = kids.clone();
+            sorted.sort_by(|a, b| if vertical { a.y0.total_cmp(&b.y0) } else { a.x0.total_cmp(&b.x0) });
+            let gaps: Vec<f64> = sorted.windows(2).map(|w| if vertical { w[1].y0 - w[0].y1 } else { w[1].x0 - w[0].x1 }).filter(|g| *g >= 0.0).collect();
+            let spacing = if gaps.is_empty() { 10.0 } else { (gaps.iter().sum::<f64>() / gaps.len() as f64).round() };
+            (if vertical { "VERTICAL" } else { "HORIZONTAL" }, spacing)
+        };
+        // Keep children in visual order inside the flow.
+        let mut update = json!({"id": frame.to_string(), "layout_mode": mode, "item_spacing": spacing});
+        if wrapped {
+            update["layout_sizing_horizontal"] = "HUG".into();
+            update["layout_sizing_vertical"] = "HUG".into();
+        }
+        let order: Vec<String> = {
+            let e = self.engine.borrow();
+            let doc = e.document();
+            let mut kids: Vec<(f64, NodeId)> = doc.get(frame).map(|n| n.children.clone()).unwrap_or_default().iter().filter_map(|c| doc.get(*c)).map(|n| (if mode == "VERTICAL" { n.props.y } else { n.props.x }, n.id)).collect();
+            kids.sort_by(|a, b| a.0.total_cmp(&b.0));
+            kids.into_iter().map(|(_, id)| id.to_string()).collect()
+        };
+        self.run_merged(
+            json!({"command": "batch", "label": "Add auto layout", "commands": [
+                {"command": "move_nodes", "ids": order, "parent": frame.to_string(), "index": 0},
+                {"command": "update_nodes", "updates": [update]}
+            ]}),
+            Some(&gesture),
+            cx,
+        );
+        self.engine.borrow_mut().select(vec![frame]);
     }
 
     fn zoom_center(&mut self, factor: f64) {
@@ -796,6 +875,16 @@ impl Editor {
             let start_bounds = sel.iter().filter_map(|id| doc.page_bounds(*id)).reduce(|a, b| a.union(b));
             let parent = sel.first().and_then(|id| doc.get(*id)).and_then(|n| n.parent).unwrap_or(NodeId::ROOT);
             drop(engine);
+            let in_flow = {
+                let e = self.engine.borrow();
+                let doc = e.document();
+                doc.get(parent).is_some_and(|pp| pp.kind == NodeKind::Frame && pp.props.layout_mode != fg_model::LayoutMode::None)
+                    && sel.iter().all(|id| doc.get(*id).is_some_and(|n| n.parent == Some(parent) && n.props.layout_positioning == fg_model::LayoutPositioning::Auto))
+            };
+            if in_flow {
+                self.drag = Some(Drag::Reorder { parent, ids: sel.clone(), index: None, gesture });
+                return;
+            }
             let targets = self.snap_targets(parent, &sel);
             self.drag = Some(Drag::Move { start: p, origins, gesture, start_bounds, targets });
         }
@@ -891,6 +980,11 @@ impl Editor {
                 self.run_merged(json!({"command": "update_nodes", "updates": updates}), Some(&gesture), cx);
                 self.drag = Some(Drag::ResizeMany { handle, union, starts, gesture, targets });
             }
+            Some(Drag::Reorder { parent, ids, gesture, .. }) => {
+                let index = self.flow_index(parent, &ids, p);
+                self.drag = Some(Drag::Reorder { parent, ids, index: Some(index), gesture });
+                cx.notify();
+            }
             Some(Drag::Marquee { start, .. }) => {
                 self.drag = Some(Drag::Marquee { start, current: p });
                 cx.notify();
@@ -931,6 +1025,21 @@ impl Editor {
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.guides.clear();
         match self.drag.take() {
+            Some(Drag::Reorder { parent, ids, index: Some(index), gesture }) => {
+                // Flow index (among siblings that stay) → index in the children list.
+                let target = {
+                    let e = self.engine.borrow();
+                    let doc = e.document();
+                    let flow = flow_siblings(doc, parent, &ids);
+                    let children: Vec<NodeId> = doc.get(parent).map(|n| n.children.iter().copied().filter(|c| !ids.contains(c)).collect()).unwrap_or_default();
+                    match flow.get(index) {
+                        Some(sib) => children.iter().position(|c| c == sib).unwrap_or(children.len()),
+                        None => children.len(),
+                    }
+                };
+                let ids_s: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+                self.run_merged(json!({"command": "move_nodes", "ids": ids_s, "parent": parent.to_string(), "index": target}), Some(&gesture), cx);
+            }
             Some(Drag::Create { id, gesture, .. }) => {
                 let tiny = self.engine.borrow().document().get(id).is_some_and(|n| n.props.width < 2.0 && n.props.height < 2.0);
                 if tiny {
@@ -1046,6 +1155,31 @@ impl Editor {
                 }).collect();
                 size_label = Some((KPoint::new(u.center().x, u.y1), format!("{} × {}", fmt(u.width()), fmt(u.height()))));
             }
+        }
+        if let Some(Drag::Reorder { parent, ids, index: Some(index), .. }) = &self.drag
+            && let Some(pn) = doc.get(*parent)
+        {
+            let pp = &pn.props;
+            let horizontal = pp.layout_mode == fg_model::LayoutMode::Horizontal;
+            let sibs: Vec<Rect> = flow_siblings(doc, *parent, ids)
+                .iter()
+                .filter_map(|id| doc.get(*id))
+                .map(|n| Rect::new(n.props.x, n.props.y, n.props.x + n.props.width, n.props.y + n.props.height))
+                .collect();
+            let half = pp.item_spacing / 2.0;
+            let pos = match (sibs.get(*index), sibs.last()) {
+                (Some(r), _) => if horizontal { r.x0 - half } else { r.y0 - half },
+                (None, Some(r)) => if horizontal { r.x1 + half } else { r.y1 + half },
+                (None, None) => if horizontal { pp.padding_left } else { pp.padding_top },
+            };
+            let t = doc.page_transform(*parent);
+            let (a, b) = if horizontal {
+                (KPoint::new(pos, pp.padding_top), KPoint::new(pos, pp.height - pp.padding_bottom))
+            } else {
+                (KPoint::new(pp.padding_left, pos), KPoint::new(pp.width - pp.padding_right, pos))
+            };
+            let (a, b) = (t * a, t * b);
+            out.push(Overlay { corners: [a, b, b, a], color: ACCENT, width: 2.0, label: None });
         }
         let marquee = match &self.drag {
             Some(Drag::Marquee { start, current }) => Some(Rect::from_points(*start, *current)),
@@ -1178,7 +1312,15 @@ impl Editor {
             let (prop, index) = key.split_once(':').map_or((key, None), |(k, i)| (k, i.parse::<usize>().ok()));
             match prop {
                 "name" | "font_family" => u[prop] = value.into(),
-                "x" | "y" | "rotation" | "corner_radius" | "stroke_weight" | "font_size" | "letter_spacing" => match num() {
+                "pad_h" | "pad_v" => match num() {
+                    Some(v) => {
+                        let (a, b) = if prop == "pad_h" { ("padding_left", "padding_right") } else { ("padding_top", "padding_bottom") };
+                        u[a] = v.into();
+                        u[b] = v.into();
+                    }
+                    None => return self.set_status(format!("'{value}' is not a number")),
+                },
+                "x" | "y" | "rotation" | "corner_radius" | "stroke_weight" | "font_size" | "letter_spacing" | "item_spacing" => match num() {
                     Some(v) => u[prop] = v.into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },
@@ -1228,6 +1370,17 @@ impl Editor {
     }
 }
 
+/// Visible, in-flow children of an auto layout frame, excluding `moving`.
+fn flow_siblings(doc: &Document, parent: NodeId, moving: &[NodeId]) -> Vec<NodeId> {
+    doc.get(parent)
+        .map(|n| n.children.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| !moving.contains(c))
+        .filter(|c| doc.get(*c).is_some_and(|n| n.props.visible && n.props.layout_positioning == fg_model::LayoutPositioning::Auto))
+        .collect()
+}
+
 fn created_id(r: &Option<Value>) -> Option<NodeId> {
     r.as_ref()?["created"][0]["id"].as_str()?.parse().ok()
 }
@@ -1266,6 +1419,14 @@ fn resize(start: &fg_model::Props, handle: Handle, m: KPoint, keep_ratio: bool) 
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = {
+            let e = self.engine.borrow();
+            e.document().get(e.current_page()).is_none_or(|p| p.children.is_empty())
+        };
+        if self.page_was_empty && !empty {
+            self.needs_fit = true;
+        }
+        self.page_was_empty = empty;
         if self.needs_fit {
             self.fit();
             if self.needs_fit {

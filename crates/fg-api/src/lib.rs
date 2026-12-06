@@ -50,6 +50,13 @@ Model
 - Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 
+Auto layout (prefer it for UI: no coordinates to compute, content reflows)
+- A FRAME with "layout_mode": "VERTICAL" or "HORIZONTAL" stacks its children; set "item_spacing" and "padding_left/right/top/bottom".
+- "primary_axis_align_items" (MIN, CENTER, MAX, SPACE_BETWEEN) distributes along the direction; "counter_axis_align_items" (MIN, CENTER, MAX) aligns across it.
+- Sizing per layer: "layout_sizing_horizontal"/"layout_sizing_vertical" = FIXED (use width/height), HUG (fit content: auto layout frames, text) or FILL (stretch inside an auto layout parent).
+- x/y of children in auto layout are computed for you; "layout_positioning": "ABSOLUTE" opts a child out.
+- Example card: {"type":"FRAME","layout_mode":"VERTICAL","item_spacing":12,"padding_left":24,"padding_right":24,"padding_top":24,"padding_bottom":24,"width":320,"layout_sizing_vertical":"HUG","children":[{"type":"TEXT","characters":"Title","font_size":20,"font_weight":700},{"type":"TEXT","characters":"Body","layout_sizing_horizontal":"FILL"}]}
+
 Working efficiently
 - Start with get_document, then get_tree (compact text outline; only non-default properties are listed).
 - Build whole structures in one create_nodes call using nested "children". Give nodes a "ref" and refer to them as "$ref" later in the same request.
@@ -159,6 +166,54 @@ mod tests {
             v
         };
         assert_eq!(strip(a), strip(b));
+    }
+
+    fn bounds(e: &Engine, id: &str) -> (f64, f64, f64, f64) {
+        let n = e.document().node(id.parse().unwrap()).unwrap();
+        (n.props.x, n.props.y, n.props.width, n.props.height)
+    }
+
+    #[test]
+    fn auto_layout_vertical_hug_and_fill() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "ref": "card", "width": 300,
+            "layout_mode": "VERTICAL", "item_spacing": 10, "padding_left": 20, "padding_right": 20, "padding_top": 16, "padding_bottom": 16,
+            "layout_sizing_vertical": "HUG",
+            "children": [
+                {"type": "RECTANGLE", "width": 50, "height": 40},
+                {"type": "RECTANGLE", "height": 30, "layout_sizing_horizontal": "FILL"},
+                {"type": "TEXT", "characters": "Un texto largo que debería partirse en varias líneas", "layout_sizing_horizontal": "FILL"}
+            ]}]})).unwrap();
+        // Card 1:2; children 1:3, 1:4, 1:5.
+        assert_eq!(bounds(&e, "1:3"), (20.0, 16.0, 50.0, 40.0));
+        assert_eq!(bounds(&e, "1:4"), (20.0, 66.0, 260.0, 30.0));
+        let (tx, ty, tw, th) = bounds(&e, "1:5");
+        assert_eq!((tx, ty, tw), (20.0, 106.0, 260.0));
+        assert!(th > 30.0, "text wrapped to several lines: {th}");
+        let (_, _, cw, ch) = bounds(&e, "1:2");
+        assert_eq!(cw, 300.0);
+        assert_eq!(ch, 16.0 + 40.0 + 10.0 + 30.0 + 10.0 + th + 16.0);
+
+        // Changing a child re-flows and re-hugs; undo restores everything.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:3", "height": 100}]})).unwrap();
+        assert_eq!(bounds(&e, "1:4").1, 126.0);
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(bounds(&e, "1:4").1, 66.0);
+    }
+
+    #[test]
+    fn auto_layout_horizontal_alignment() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "width": 300, "height": 100,
+            "layout_mode": "HORIZONTAL", "primary_axis_align_items": "SPACE_BETWEEN", "counter_axis_align_items": "CENTER",
+            "children": [
+                {"type": "RECTANGLE", "width": 50, "height": 20},
+                {"type": "RECTANGLE", "width": 50, "height": 40},
+                {"type": "ELLIPSE", "width": 50, "height": 60, "layout_positioning": "ABSOLUTE", "x": 7, "y": 7}
+            ]}]})).unwrap();
+        assert_eq!(bounds(&e, "1:3"), (0.0, 40.0, 50.0, 20.0));
+        assert_eq!(bounds(&e, "1:4"), (250.0, 30.0, 50.0, 40.0));
+        assert_eq!(bounds(&e, "1:5"), (7.0, 7.0, 50.0, 60.0), "absolute children keep their position");
     }
 
     #[test]

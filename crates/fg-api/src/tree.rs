@@ -19,7 +19,11 @@ const TEXT_KEYS: &[&str] = &[
 fn relevant(kind: NodeKind, key: &str) -> bool {
     match key {
         k if TEXT_KEYS.contains(&k) => kind == NodeKind::Text,
-        "clips_content" => kind == NodeKind::Frame,
+        "clips_content" | "layout_mode" | "item_spacing" | "padding_left" | "padding_right" | "padding_top" | "padding_bottom"
+        | "primary_axis_align_items" | "counter_axis_align_items" => kind == NodeKind::Frame,
+        "layout_sizing_horizontal" | "layout_sizing_vertical" | "layout_positioning" => {
+            !matches!(kind, NodeKind::Page | NodeKind::Document)
+        }
         "corner_radius" => matches!(kind, NodeKind::Frame | NodeKind::Rectangle),
         "fills" | "strokes" | "stroke_weight" | "stroke_align" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)

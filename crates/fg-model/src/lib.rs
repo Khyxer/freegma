@@ -12,7 +12,10 @@ mod props;
 pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use ops::Op;
-pub use props::{Paint, Props, PropsPatch, StrokeAlign, TextAlign, TextAutoResize};
+pub use props::{
+    CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, TextAlign,
+    TextAutoResize,
+};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

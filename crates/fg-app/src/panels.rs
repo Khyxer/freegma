@@ -8,6 +8,10 @@ use fg_model::{Node, NodeId, NodeKind, Paint, TextAlign, TextAutoResize};
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list};
 use serde_json::json;
 
+fn n_kind_is_text(this: &Editor, id: NodeId) -> bool {
+    this.engine.borrow().document().get(id).is_some_and(|n| n.kind == NodeKind::Text)
+}
+
 fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Frame => "#",
@@ -312,6 +316,88 @@ impl Editor {
         s
     }
 
+    /// Auto layout settings (frames) and sizing (any layer in or with auto layout).
+    fn auto_layout_section(&mut self, n: &Node, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        use fg_model::{CounterAlign, LayoutMode, LayoutSizing, PrimaryAlign};
+        let id = n.id;
+        let p = &n.props;
+        let parent_auto = {
+            let e = self.engine.borrow();
+            n.parent.and_then(|pp| e.document().get(pp)).is_some_and(|pp| pp.kind == NodeKind::Frame && pp.props.layout_mode != LayoutMode::None)
+        };
+        let is_frame = n.kind == NodeKind::Frame;
+        let auto = is_frame && p.layout_mode != LayoutMode::None;
+        let mut s = section();
+        let update = move |this: &mut Editor, v: serde_json::Value, cx: &mut Context<Editor>| {
+            let mut u = v;
+            u["id"] = id.to_string().into();
+            this.run(json!({"command": "update_nodes", "updates": [u]}), cx);
+        };
+
+        if is_frame {
+            let toggle_btn = if auto {
+                icon_button("al-remove", "−").on_click(cx.listener(move |this, _, _, cx| update(this, json!({"layout_mode": "NONE"}), cx)))
+            } else {
+                icon_button("al-add", "+").on_click(cx.listener(move |this, _, _, cx| this.add_auto_layout(cx)))
+            };
+            s = s.child(header("Auto layout").child(toggle_btn));
+        } else if parent_auto {
+            s = s.child(header("Layout"));
+        } else {
+            return div();
+        }
+
+        if auto {
+            let mut dir = div().flex().gap(px(2.));
+            for (label, value, m) in [("Vertical", "VERTICAL", LayoutMode::Vertical), ("Horizontal", "HORIZONTAL", LayoutMode::Horizontal)] {
+                dir = dir.child(toggle(format!("al-dir-{value}"), label, p.layout_mode == m).on_click(cx.listener(move |this, _, _, cx| update(this, json!({"layout_mode": value}), cx))));
+            }
+            let gap = self.field("item_spacing", fmt(p.item_spacing), window, cx);
+            let pad_h = self.field("pad_h", fmt(p.padding_left), window, cx);
+            let pad_v = self.field("pad_v", fmt(p.padding_top), window, cx);
+            let mut primary = div().flex().gap(px(2.));
+            for (label, value, a) in [("Start", "MIN", PrimaryAlign::Min), ("Center", "CENTER", PrimaryAlign::Center), ("End", "MAX", PrimaryAlign::Max), ("Between", "SPACE_BETWEEN", PrimaryAlign::SpaceBetween)] {
+                primary = primary.child(toggle(format!("al-p-{value}"), label, p.primary_axis_align_items == a).on_click(cx.listener(move |this, _, _, cx| update(this, json!({"primary_axis_align_items": value}), cx))));
+            }
+            let mut counter = div().flex().gap(px(2.));
+            for (label, value, a) in [("Start", "MIN", CounterAlign::Min), ("Center", "CENTER", CounterAlign::Center), ("End", "MAX", CounterAlign::Max)] {
+                counter = counter.child(toggle(format!("al-c-{value}"), label, p.counter_axis_align_items == a).on_click(cx.listener(move |this, _, _, cx| update(this, json!({"counter_axis_align_items": value}), cx))));
+            }
+            s = s
+                .child(dir)
+                .child(row2(labeled("⇹", gap), div().flex_1()))
+                .child(row2(labeled("↔", pad_h), labeled("↕", pad_v)))
+                .child(div().text_color(rgb(TEXT_MUTED)).child("Distribute"))
+                .child(primary)
+                .child(div().text_color(rgb(TEXT_MUTED)).child("Align"))
+                .child(counter);
+        }
+
+        // Sizing: HUG for auto layout frames and text, FILL inside auto layout.
+        let can_hug = auto || n.kind == NodeKind::Text;
+        if can_hug || parent_auto {
+            for (axis, key, current) in [("W", "layout_sizing_horizontal", p.layout_sizing_horizontal), ("H", "layout_sizing_vertical", p.layout_sizing_vertical)] {
+                let mut row = div().flex().gap(px(2.)).flex_1();
+                for (label, value, sz) in [("Fixed", "FIXED", LayoutSizing::Fixed), ("Hug", "HUG", LayoutSizing::Hug), ("Fill", "FILL", LayoutSizing::Fill)] {
+                    if (sz == LayoutSizing::Hug && !can_hug) || (sz == LayoutSizing::Fill && !parent_auto) {
+                        continue;
+                    }
+                    row = row.child(toggle(format!("sz-{key}-{value}"), label, current == sz).on_click(cx.listener(move |this, _, _, cx| {
+                        let mut v = json!({});
+                        v[key] = value.into();
+                        // Text hugging width = auto width; hugging height = auto height.
+                        if n_kind_is_text(this, id) && value == "HUG" {
+                            v["text_auto_resize"] = if key == "layout_sizing_horizontal" { "WIDTH_AND_HEIGHT".into() } else { "HEIGHT".into() };
+                        }
+                        update(this, v, cx);
+                    })));
+                }
+                s = s.child(div().flex().items_center().gap(px(4.)).child(div().w(px(14.)).text_color(rgb(TEXT_MUTED)).child(axis)).child(row));
+            }
+        }
+        s
+    }
+
     pub(crate) fn properties_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (selection, page_info, activity) = {
             let engine = self.engine.borrow();
@@ -365,6 +451,7 @@ impl Editor {
                     layer = layer.child(radius_row);
                 }
                 panel = panel.child(layer);
+                panel = panel.child(self.auto_layout_section(n, window, cx));
 
                 if n.kind == NodeKind::Text {
                     let family = self.field("font_family", p.font_family.clone(), window, cx);

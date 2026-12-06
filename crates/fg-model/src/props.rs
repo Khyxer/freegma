@@ -126,6 +126,65 @@ props! {
     text_align: TextAlign = TextAlign::Left,
     /// Text only: how the text box sizes itself to its content.
     text_auto_resize: TextAutoResize = TextAutoResize::WidthAndHeight,
+    /// Frames only: auto layout direction. NONE = children are positioned freely by x/y.
+    layout_mode: LayoutMode = LayoutMode::None,
+    /// Auto layout: gap between children, in pixels.
+    item_spacing: f64 = 0.0,
+    /// Auto layout: inner padding, in pixels.
+    padding_left: f64 = 0.0,
+    padding_right: f64 = 0.0,
+    padding_top: f64 = 0.0,
+    padding_bottom: f64 = 0.0,
+    /// Auto layout: distribution along the layout direction.
+    primary_axis_align_items: PrimaryAlign = PrimaryAlign::Min,
+    /// Auto layout: alignment across the layout direction.
+    counter_axis_align_items: CounterAlign = CounterAlign::Min,
+    /// Width behavior. HUG: fit content (auto layout frames, text). FILL: stretch to the auto layout parent. FIXED: use width.
+    layout_sizing_horizontal: LayoutSizing = LayoutSizing::Fixed,
+    /// Height behavior (see layout_sizing_horizontal).
+    layout_sizing_vertical: LayoutSizing = LayoutSizing::Fixed,
+    /// Children of auto layout frames: ABSOLUTE opts out of the flow (keeps its x/y).
+    layout_positioning: LayoutPositioning = LayoutPositioning::Auto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LayoutMode {
+    None,
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PrimaryAlign {
+    Min,
+    Center,
+    Max,
+    SpaceBetween,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CounterAlign {
+    Min,
+    Center,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LayoutSizing {
+    Fixed,
+    Hug,
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LayoutPositioning {
+    Auto,
+    Absolute,
 }
 
 /// How a shape is painted.
