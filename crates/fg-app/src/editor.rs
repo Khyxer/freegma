@@ -34,6 +34,8 @@ pub(crate) enum Drag {
     Move { start: KPoint, origins: Vec<(NodeId, f64, f64)>, gesture: String, start_bounds: Option<Rect>, targets: Vec<Rect> },
     Create { id: NodeId, start: KPoint, gesture: String, targets: Vec<Rect> },
     Resize { id: NodeId, handle: Handle, start: fg_model::Props, parent_t: Affine, gesture: String, targets: Vec<Rect> },
+    /// Resizing a multi-selection: everything scales inside the union box.
+    ResizeMany { handle: Handle, union: Rect, starts: Vec<(NodeId, Rect, Affine)>, gesture: String, targets: Vec<Rect> },
     Marquee { start: KPoint, current: KPoint },
     Text,
 }
@@ -301,6 +303,27 @@ impl Editor {
     }
 
     /// Resize handle of the (single) selected layer under a window point.
+    /// Union of the selection's page bounds (for multi-selection handles).
+    fn selection_union(&self) -> Option<Rect> {
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let page = engine.current_page();
+        engine.selection().iter().filter(|id| doc.page_of(**id) == Some(page)).filter_map(|id| doc.page_bounds(*id)).reduce(|a, b| a.union(b))
+    }
+
+    fn handle_at_many(&self, p: Point<Pixels>) -> Option<Handle> {
+        if self.engine.borrow().selection().len() < 2 {
+            return None;
+        }
+        let u = self.selection_union()?;
+        let t = self.page_to_window();
+        let mp = KPoint::new(f32::from(p.x) as f64, f32::from(p.y) as f64);
+        Handle::ALL.into_iter().find(|hd| {
+            let (fx, fy) = hd.pos();
+            (t * KPoint::new(u.x0 + fx * u.width(), u.y0 + fy * u.height())).distance(mp) <= HANDLE_HIT
+        })
+    }
+
     fn handle_at(&self, p: Point<Pixels>) -> Option<(NodeId, Handle)> {
         let engine = self.engine.borrow();
         let [id] = engine.selection() else { return None };
@@ -679,6 +702,27 @@ impl Editor {
     }
 
     fn mouse_down_select(&mut self, ev: &MouseDownEvent, p: KPoint, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.handle_at_many(ev.position) {
+            let union = self.selection_union().expect("multi-selection");
+            let starts: Vec<(NodeId, Rect, Affine)> = {
+                let e = self.engine.borrow();
+                let doc = e.document();
+                e.selection()
+                    .iter()
+                    .filter_map(|id| {
+                        let n = doc.get(*id)?;
+                        let parent_t = n.parent.map_or(Affine::IDENTITY, |pp| doc.page_transform(pp));
+                        Some((*id, doc.page_bounds(*id)?, parent_t))
+                    })
+                    .collect()
+            };
+            let ids: Vec<NodeId> = starts.iter().map(|s| s.0).collect();
+            let parent = self.engine.borrow().document().get(ids[0]).and_then(|n| n.parent).unwrap_or(NodeId::ROOT);
+            let targets = self.snap_targets(parent, &ids);
+            let gesture = self.next_gesture("resize");
+            self.drag = Some(Drag::ResizeMany { handle, union, starts, gesture, targets });
+            return;
+        }
         if let Some((id, handle)) = self.handle_at(ev.position) {
             let (start, parent_t) = {
                 let e = self.engine.borrow();
@@ -730,6 +774,17 @@ impl Editor {
             }
         }
         engine.select(sel.clone());
+        drop(engine);
+        let gesture = self.next_gesture("move");
+        if hit.is_some() && ev.modifiers.alt && !ev.modifiers.shift {
+            // Alt+drag: duplicate in place and drag the copies (one undo step).
+            let ids: Vec<String> = sel.iter().map(|s| s.to_string()).collect();
+            if let Some(r) = self.run_merged(json!({"command": "duplicate_nodes", "ids": ids}), Some(&gesture), cx) {
+                sel = r["duplicated"].as_array().into_iter().flatten().filter_map(|d| d["id"].as_str()?.parse().ok()).collect();
+                self.engine.borrow_mut().select(sel.clone());
+            }
+        }
+        let engine = self.engine.borrow();
         if hit.is_some() && !ev.modifiers.shift {
             let doc = engine.document();
             let origins = sel
@@ -742,7 +797,6 @@ impl Editor {
             let parent = sel.first().and_then(|id| doc.get(*id)).and_then(|n| n.parent).unwrap_or(NodeId::ROOT);
             drop(engine);
             let targets = self.snap_targets(parent, &sel);
-            let gesture = self.next_gesture("move");
             self.drag = Some(Drag::Move { start: p, origins, gesture, start_bounds, targets });
         }
     }
@@ -815,6 +869,28 @@ impl Editor {
                 self.run_merged(json!({"command": "update_nodes", "updates": [update]}), Some(&gesture), cx);
                 self.drag = Some(Drag::Resize { id, handle, start, parent_t, gesture, targets });
             }
+            Some(Drag::ResizeMany { handle, union, starts, gesture, targets }) => {
+                let (p, guides) = if ev.modifiers.control { (p, vec![]) } else { crate::snap::snap_point(p, &targets, self.snap_tolerance()) };
+                self.guides = guides;
+                let box_props = fg_model::Props { x: union.x0, y: union.y0, width: union.width(), height: union.height(), ..Default::default() };
+                let v = resize(&box_props, handle, p, shift);
+                let nu = Rect::new(v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0), 0.0, 0.0);
+                let (nw, nh) = (v["width"].as_f64().unwrap_or(1.0), v["height"].as_f64().unwrap_or(1.0));
+                let sx = nw / union.width().max(1.0);
+                let sy = nh / union.height().max(1.0);
+                let updates: Vec<Value> = starts
+                    .iter()
+                    .map(|(id, r, parent_t)| {
+                        let x0 = nu.x0 + (r.x0 - union.x0) * sx;
+                        let y0 = nu.y0 + (r.y0 - union.y0) * sy;
+                        let local = parent_t.inverse() * KPoint::new(x0, y0);
+                        json!({"id": id.to_string(), "x": local.x.round(), "y": local.y.round(),
+                            "width": (r.width() * sx).max(1.0).round(), "height": (r.height() * sy).max(1.0).round()})
+                    })
+                    .collect();
+                self.run_merged(json!({"command": "update_nodes", "updates": updates}), Some(&gesture), cx);
+                self.drag = Some(Drag::ResizeMany { handle, union, starts, gesture, targets });
+            }
             Some(Drag::Marquee { start, .. }) => {
                 self.drag = Some(Drag::Marquee { start, current: p });
                 cx.notify();
@@ -832,8 +908,8 @@ impl Editor {
                 let cursor = if self.space_down || self.tool == Tool::Hand {
                     CursorStyle::OpenHand
                 } else if self.tool == Tool::Move {
-                    match self.handle_at(ev.position) {
-                        Some((_, h)) => h.cursor(),
+                    match self.handle_at(ev.position).map(|(_, h)| h).or_else(|| self.handle_at_many(ev.position)) {
+                        Some(h) => h.cursor(),
                         None if self.text_edit.as_ref().is_some_and(|(e, _)| {
                             let id = e.read(cx).node;
                             let local = self.text_local(id, ev.position);
@@ -954,6 +1030,22 @@ impl Editor {
             }).collect();
             let b = doc.page_bounds(*id).expect("layer");
             size_label = Some((KPoint::new(b.center().x, b.y1), format!("{} × {}", fmt(w), fmt(h))));
+        }
+        if engine.selection().len() > 1 && !editing {
+            let page_sel: Vec<Rect> = engine.selection().iter().filter(|id| doc.page_of(**id) == Some(page)).filter_map(|id| doc.page_bounds(*id)).collect();
+            if let Some(u) = page_sel.into_iter().reduce(|a, b| a.union(b)) {
+                out.push(Overlay {
+                    corners: [KPoint::new(u.x0, u.y0), KPoint::new(u.x1, u.y0), KPoint::new(u.x1, u.y1), KPoint::new(u.x0, u.y1)],
+                    color: ACCENT,
+                    width: 1.0,
+                    label: None,
+                });
+                handles = Handle::ALL.iter().map(|hd| {
+                    let (fx, fy) = hd.pos();
+                    KPoint::new(u.x0 + fx * u.width(), u.y0 + fy * u.height())
+                }).collect();
+                size_label = Some((KPoint::new(u.center().x, u.y1), format!("{} × {}", fmt(u.width()), fmt(u.height()))));
+            }
         }
         let marquee = match &self.drag {
             Some(Drag::Marquee { start, current }) => Some(Rect::from_points(*start, *current)),
