@@ -20,11 +20,14 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
     match key {
         k if TEXT_KEYS.contains(&k) => kind == NodeKind::Text,
         "clips_content" | "layout_mode" | "item_spacing" | "padding_left" | "padding_right" | "padding_top" | "padding_bottom"
-        | "primary_axis_align_items" | "counter_axis_align_items" => kind == NodeKind::Frame,
+        | "primary_axis_align_items" | "counter_axis_align_items" => kind.is_frame_like(),
+        "component_id" => kind == NodeKind::Instance,
+        // Internal link to the mirrored node; not useful to agents.
+        "component_source" => false,
         "layout_sizing_horizontal" | "layout_sizing_vertical" | "layout_positioning" => {
             !matches!(kind, NodeKind::Page | NodeKind::Document)
         }
-        "corner_radius" => matches!(kind, NodeKind::Frame | NodeKind::Rectangle),
+        "corner_radius" => kind.is_frame_like() || kind == NodeKind::Rectangle,
         "fills" | "strokes" | "stroke_weight" | "stroke_align" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
         }
@@ -37,7 +40,10 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
 
 /// Keeps only properties that apply to `kind`, preserving field order.
 fn retain_relevant(kind: NodeKind, map: &mut Map<String, Value>) {
-    *map = std::mem::take(map).into_iter().filter(|(k, _)| relevant(kind, k)).collect();
+    *map = std::mem::take(map)
+        .into_iter()
+        .filter(|(k, v)| relevant(kind, k) && !(k == "overridden" && v.as_array().is_some_and(|a| a.is_empty())))
+        .collect();
 }
 
 fn to_map(v: Value) -> Map<String, Value> {
@@ -120,7 +126,23 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
     if !matches!(n.kind, NodeKind::Page | NodeKind::Document) {
         let _ = write!(out, " {},{} {}x{}", fmt_num(p.x), fmt_num(p.y), fmt_num(p.width), fmt_num(p.height));
     }
-    let mut diff = to_map(serde_json::to_value(p.diff(&n.kind.default_props())).expect("serializable"));
+    // Inside instances, list only what differs from the main component.
+    let base = p
+        .component_id
+        .filter(|_| n.kind == NodeKind::Instance)
+        .or(p.component_source)
+        .and_then(|src| doc.get(src))
+        .map(|src| {
+            let mut b = src.props.clone();
+            b.component_id = p.component_id;
+            b.component_source = p.component_source;
+            b
+        })
+        .unwrap_or_else(|| n.kind.default_props());
+    let mut diff = to_map(serde_json::to_value(p.diff(&base)).expect("serializable"));
+    if n.kind == NodeKind::Instance {
+        diff.insert("component_id".into(), p.component_id.map_or(Value::Null, |c| c.to_string().into()));
+    }
     retain_relevant(n.kind, &mut diff);
     if diff.contains_key("visible") {
         out.push_str(" hidden");

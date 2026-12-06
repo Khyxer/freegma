@@ -105,7 +105,7 @@ impl CpuRenderer {
         let stroke_pad = if p.strokes.is_empty() { 0.0 } else { p.stroke_weight };
         let bbox = t.transform_rect_bbox(Rect::new(-stroke_pad, -stroke_pad, w + stroke_pad, h + stroke_pad));
         let self_visible = bbox.intersect(viewport).area() > 0.0 || (bbox.width() == 0.0 || bbox.height() == 0.0) && viewport.contains(bbox.origin());
-        let clips = n.kind == NodeKind::Frame && p.clips_content;
+        let clips = n.kind.is_frame_like() && p.clips_content;
         if !self_visible && (clips || n.children.is_empty()) {
             stats.culled += 1;
             return;

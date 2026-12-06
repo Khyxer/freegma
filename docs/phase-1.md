@@ -107,8 +107,28 @@ windows), so the app intentionally doesn't render then.
 - Other additions: multi-selection resize (scales within the union box) and Alt+drag to
   duplicate.
 
+## Components and instances
+
+- `COMPONENT` (main) and `INSTANCE` node types. Instance children are real nodes that point
+  at the node they mirror (`component_source`). The instance root points at its component
+  (`component_id`; changing it swaps the instance).
+- Editing a layer inside an instance records the changed properties in `overridden`. After
+  any change to a main component, all its instances sync in the same transaction: every
+  non-overridden property, added/removed layers and their order. Changes propagate through
+  nested components (inner component → instance inside an outer main → outer instances).
+- The instance root keeps its own placement (x, y, rotation, sizing in its parent).
+  Auto-sized text inside instances re-measures itself, so overridden labels fit.
+- Instance structure is protected: adding, deleting, moving or grouping layers inside an
+  instance fails with an explanation (edit the main component, hide the layer, or detach).
+- API/MCP: `create_component`, `create_instance` (also `{"type":"INSTANCE","component_id":…}`
+  in create_nodes), `detach_instance`, `reset_overrides`. In `get_tree`, instance layers list
+  only their differences from the main component, which saves agents a lot of tokens.
+- App: purple components/instances (layers, selection, labels), main component and instance
+  panel sections (Create instance / Go to main / Reset / Detach), Ctrl+Alt+K, Ctrl+Alt+B, and
+  top-level frame names drawn on the canvas.
+
 ## Next
 
 - Distance labels while moving; wrap in auto layout frames; min/max sizes.
-- Components and variants, images (needs a zipped .fgm with assets), gradients, effects.
+- Variants (component sets with properties), an assets panel to drag instances in, images (needs a zipped .fgm with assets), gradients, effects.
 - Agent proposals: an agent can work on a draft branch the user accepts or rejects.

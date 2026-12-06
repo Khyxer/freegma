@@ -10,6 +10,9 @@ pub const TEXT_MUTED: u32 = 0x9a9a9a;
 pub const ACCENT: u32 = 0x0d99ff;
 /// Color used to show what agents are doing on the canvas.
 pub const AGENT: u32 = 0x9747ff;
+/// Components and instances (Figma's purple).
+pub const COMPONENT: u32 = 0x9747ff;
+pub const TEXT_FRAME_LABEL: u32 = 0x8c8c8c;
 pub const FONT: &str = "Inter";
 
 /// UI fonts bundled with the app (Inter, SIL OFL 1.1).

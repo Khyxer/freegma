@@ -508,3 +508,23 @@ pub fn paint_guides(guides: &[crate::snap::Guide], camera: &Camera, bounds: Boun
         }
     });
 }
+
+/// Names above top-level frames, like Figma.
+pub fn paint_frame_labels(labels: &[(kurbo::Point, String, u32)], camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        for (anchor, text, color) in labels {
+            let (x, y) = camera.page_to_screen(anchor.x, anchor.y);
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::font(crate::theme::FONT),
+                color: rgb(*color).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().shape_line(SharedString::from(text.clone()), px(11.), &[run], None);
+            let origin = point(bounds.origin.x + px(x as f32), bounds.origin.y + px(y as f32 - 18.0));
+            line.paint(origin, px(14.), gpui::TextAlign::Left, None, window, cx).ok();
+        }
+    });
+}

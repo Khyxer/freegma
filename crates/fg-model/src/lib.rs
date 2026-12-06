@@ -95,6 +95,10 @@ pub enum NodeKind {
     Frame,
     /// Logical container without visuals of its own.
     Group,
+    /// Main component: a frame whose content is mirrored by its instances.
+    Component,
+    /// Copy of a component that stays in sync with it (except overridden properties).
+    Instance,
     Rectangle,
     Ellipse,
     Text,
@@ -102,7 +106,12 @@ pub enum NodeKind {
 
 impl NodeKind {
     pub fn is_container(self) -> bool {
-        matches!(self, NodeKind::Document | NodeKind::Page | NodeKind::Frame | NodeKind::Group)
+        matches!(self, NodeKind::Document | NodeKind::Page | NodeKind::Group) || self.is_frame_like()
+    }
+
+    /// Frames, components and instances: boxes with visuals, clipping and auto layout.
+    pub fn is_frame_like(self) -> bool {
+        matches!(self, NodeKind::Frame | NodeKind::Component | NodeKind::Instance)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -111,6 +120,8 @@ impl NodeKind {
             NodeKind::Page => "PAGE",
             NodeKind::Frame => "FRAME",
             NodeKind::Group => "GROUP",
+            NodeKind::Component => "COMPONENT",
+            NodeKind::Instance => "INSTANCE",
             NodeKind::Rectangle => "RECTANGLE",
             NodeKind::Ellipse => "ELLIPSE",
             NodeKind::Text => "TEXT",
@@ -130,6 +141,15 @@ impl NodeKind {
                 p.clips_content = true;
             }
             NodeKind::Group => p.name = "Group".into(),
+            NodeKind::Component => {
+                p.name = "Component".into();
+                p.fills = vec![Paint::solid(Color::WHITE)];
+                p.clips_content = true;
+            }
+            NodeKind::Instance => {
+                p.name = "Instance".into();
+                p.clips_content = true;
+            }
             NodeKind::Rectangle => {
                 p.name = "Rectangle".into();
                 p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];

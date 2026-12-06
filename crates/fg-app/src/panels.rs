@@ -8,6 +8,15 @@ use fg_model::{Node, NodeId, NodeKind, Paint, TextAlign, TextAutoResize};
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list};
 use serde_json::json;
 
+/// Main component name and number of overrides inside an instance.
+fn this_doc_main(this: &Editor, n: &Node) -> (String, usize) {
+    let e = this.engine.borrow();
+    let doc = e.document();
+    let main = n.props.component_id.and_then(|c| doc.get(c)).map_or("(deleted component)".to_string(), |c| c.props.name.clone());
+    let count = doc.descendants(n.id).iter().filter_map(|d| doc.get(*d)).map(|d| d.props.overridden.len()).sum();
+    (main, count)
+}
+
 fn n_kind_is_text(this: &Editor, id: NodeId) -> bool {
     this.engine.borrow().document().get(id).is_some_and(|n| n.kind == NodeKind::Text)
 }
@@ -15,6 +24,8 @@ fn n_kind_is_text(this: &Editor, id: NodeId) -> bool {
 fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Frame => "#",
+        NodeKind::Component => "❖",
+        NodeKind::Instance => "◇",
         NodeKind::Group => "◫",
         NodeKind::Rectangle => "□",
         NodeKind::Ellipse => "○",
@@ -145,7 +156,13 @@ impl Editor {
                         .pl(px(8. + depth as f32 * 14.))
                         .pr(px(8.))
                         .h(px(28.))
-                        .text_color(rgb(if hidden { TEXT_MUTED } else { TEXT }))
+                        .text_color(rgb(if hidden {
+                            TEXT_MUTED
+                        } else if matches!(n.kind, NodeKind::Component | NodeKind::Instance) {
+                            COMPONENT
+                        } else {
+                            TEXT
+                        }))
                         .when(selected, |d| d.bg(rgb(BG_SELECTED)))
                         .when(!selected, |d| d.hover(|s| s.bg(rgb(BG_HOVER))))
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
@@ -180,7 +197,7 @@ impl Editor {
                                     }))
                                 }),
                         )
-                        .child(div().w(px(14.)).text_color(rgb(TEXT_MUTED)).child(kind_glyph(n.kind)))
+                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance) { COMPONENT } else { TEXT_MUTED })).child(kind_glyph(n.kind)))
                         .child(div().flex_1().overflow_hidden().child(SharedString::from(n.props.name.clone())))
                         .child(
                             div()
@@ -316,6 +333,66 @@ impl Editor {
         s
     }
 
+    /// Main component / instance info and actions.
+    fn component_section(&mut self, n: &Node, cx: &mut Context<Self>) -> gpui::Div {
+        let id = n.id;
+        match n.kind {
+            NodeKind::Component => section()
+                .child(header("Main component").text_color(rgb(COMPONENT)))
+                .child(toggle("comp-instance", "Create instance", false).on_click(cx.listener(move |this, _, _, cx| {
+                    let (x, y, parent) = {
+                        let e = this.engine.borrow();
+                        let c = e.document().get(id).map(|c| (c.props.x + c.props.width + 40.0, c.props.y, c.parent)).unwrap_or((0.0, 0.0, None));
+                        c
+                    };
+                    let mut cmd = json!({"command": "create_instance", "component": id.to_string(), "x": x, "y": y});
+                    if let Some(p) = parent {
+                        cmd["parent"] = p.to_string().into();
+                    }
+                    if let Some(r) = this.run(cmd, cx)
+                        && let Some(new) = r["id"].as_str().and_then(|s| s.parse().ok())
+                    {
+                        this.engine.borrow_mut().select(vec![new]);
+                    }
+                }))),
+            NodeKind::Instance => {
+                let (main, count) = {
+                    let e = this_doc_main(self, n);
+                    e
+                };
+                let comp = n.props.component_id;
+                section()
+                    .child(header(format!("Instance of {main}")).text_color(rgb(COMPONENT)))
+                    .child(div().text_color(rgb(TEXT_MUTED)).child(if count == 0 { "No overrides".to_string() } else { format!("{count} overridden properties") }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(2.))
+                            .child(toggle("inst-main", "Go to main", false).on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(c) = comp
+                                    && this.engine.borrow().document().get(c).is_some()
+                                {
+                                    let page = this.engine.borrow().document().page_of(c);
+                                    if let Some(page) = page {
+                                        this.engine.borrow_mut().set_page(page);
+                                    }
+                                    this.engine.borrow_mut().select(vec![c]);
+                                    this.fit();
+                                    cx.notify();
+                                }
+                            })))
+                            .child(toggle("inst-reset", "Reset", false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.run(json!({"command": "reset_overrides", "ids": [id.to_string()]}), cx);
+                            })))
+                            .child(toggle("inst-detach", "Detach", false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.run(json!({"command": "detach_instance", "ids": [id.to_string()]}), cx);
+                            }))),
+                    )
+            }
+            _ => div(),
+        }
+    }
+
     /// Auto layout settings (frames) and sizing (any layer in or with auto layout).
     fn auto_layout_section(&mut self, n: &Node, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         use fg_model::{CounterAlign, LayoutMode, LayoutSizing, PrimaryAlign};
@@ -323,9 +400,9 @@ impl Editor {
         let p = &n.props;
         let parent_auto = {
             let e = self.engine.borrow();
-            n.parent.and_then(|pp| e.document().get(pp)).is_some_and(|pp| pp.kind == NodeKind::Frame && pp.props.layout_mode != LayoutMode::None)
+            n.parent.and_then(|pp| e.document().get(pp)).is_some_and(|pp| pp.kind.is_frame_like() && pp.props.layout_mode != LayoutMode::None)
         };
-        let is_frame = n.kind == NodeKind::Frame;
+        let is_frame = n.kind.is_frame_like();
         let auto = is_frame && p.layout_mode != LayoutMode::None;
         let mut s = section();
         let update = move |this: &mut Editor, v: serde_json::Value, cx: &mut Context<Editor>| {
@@ -436,10 +513,10 @@ impl Editor {
                     .child(row2(labeled("X", x), labeled("Y", y)))
                     .child(row2(labeled("W", w), labeled("H", h)))
                     .child(row2(labeled("↻", rot), labeled("◐", op)));
-                if matches!(n.kind, NodeKind::Frame | NodeKind::Rectangle) {
+                if n.kind.is_frame_like() || n.kind == NodeKind::Rectangle {
                     let r = self.field("corner_radius", fmt(p.corner_radius), window, cx);
                     let mut radius_row = row2(labeled("◜", r), div().flex_1());
-                    if n.kind == NodeKind::Frame {
+                    if n.kind.is_frame_like() {
                         let clips = p.clips_content;
                         radius_row = row2(
                             div().flex_1().child(labeled("◜", self.field("corner_radius", fmt(p.corner_radius), window, cx))),
@@ -451,6 +528,7 @@ impl Editor {
                     layer = layer.child(radius_row);
                 }
                 panel = panel.child(layer);
+                panel = panel.child(self.component_section(n, cx));
                 panel = panel.child(self.auto_layout_section(n, window, cx));
 
                 if n.kind == NodeKind::Text {

@@ -209,6 +209,27 @@ impl FreegmaServer {
         self.call(Command::UngroupNodes(p.0), &peer).await
     }
 
+    #[tool(description = "Turn a frame into a main component (or wrap several layers in a new one). Instances mirror it.")]
+    async fn create_component(&self, p: Parameters<CreateComponentParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CreateComponent(p.0), &peer).await
+    }
+
+    #[tool(description = "Place an instance of a main component. Instances stay in sync with the component; \
+        properties you change inside an instance become overrides that updates won't overwrite.")]
+    async fn create_instance(&self, p: Parameters<CreateInstanceParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CreateInstance(p.0), &peer).await
+    }
+
+    #[tool(description = "Turn instances into ordinary frames, no longer linked to their component.")]
+    async fn detach_instance(&self, p: Parameters<InstanceIdsParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::DetachInstance(p.0), &peer).await
+    }
+
+    #[tool(description = "Drop local overrides on instances (or layers inside them) so they match the main component again.")]
+    async fn reset_overrides(&self, p: Parameters<InstanceIdsParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ResetOverrides(p.0), &peer).await
+    }
+
     #[tool(description = "Add a page and make it the current page.")]
     async fn create_page(&self, p: Parameters<CreatePageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::CreatePage(p.0), &peer).await

@@ -275,7 +275,7 @@ impl Editor {
             }
             let local = doc.page_transform(id).inverse() * p;
             let inside = n.local_rect().contains(local);
-            let clips = n.kind == NodeKind::Frame && n.props.clips_content;
+            let clips = n.kind.is_frame_like() && n.props.clips_content;
             if (deep || n.kind == NodeKind::Group) && (inside || !clips) {
                 for c in n.children.iter().rev() {
                     if let Some(h) = hit(doc, *c, p, deep) {
@@ -298,7 +298,7 @@ impl Editor {
             let Some(n) = doc.get(parent) else { break };
             for c in n.children.iter().rev() {
                 let Some(cn) = doc.get(*c) else { continue };
-                if cn.kind == NodeKind::Frame && cn.props.visible && cn.local_rect().contains(doc.page_transform(*c).inverse() * p) {
+                if matches!(cn.kind, NodeKind::Frame | NodeKind::Component) && cn.props.visible && cn.local_rect().contains(doc.page_transform(*c).inverse() * p) {
                     parent = *c;
                     continue 'outer;
                 }
@@ -464,6 +464,16 @@ impl Editor {
             }
             "s" if ctrl => self.save(),
             "d" if ctrl && !sel.is_empty() => self.duplicate(cx),
+            "k" if ctrl && m.alt && !sel.is_empty() => {
+                if let Some(r) = self.run(json!({"command": "create_component", "ids": sel}), cx)
+                    && let Some(id) = r["id"].as_str().and_then(|s| s.parse().ok())
+                {
+                    self.engine.borrow_mut().select(vec![id]);
+                }
+            }
+            "b" if ctrl && m.alt && !sel.is_empty() => {
+                self.run(json!({"command": "detach_instance", "ids": sel}), cx);
+            }
             "g" if ctrl && m.shift && !sel.is_empty() => {
                 self.run(json!({"command": "ungroup_nodes", "ids": sel}), cx);
             }
@@ -571,7 +581,7 @@ impl Editor {
                 .selection()
                 .iter()
                 .filter_map(|id| doc.get(*id))
-                .filter(|n| n.kind == NodeKind::Frame && n.parent.and_then(|p| doc.get(p)).is_some_and(|p| p.kind == NodeKind::Page))
+                .filter(|n| n.kind.is_frame_like() && n.parent.and_then(|p| doc.get(p)).is_some_and(|p| p.kind == NodeKind::Page))
                 .map(|n| n.props.width)
                 .collect();
             let offset = if top_frames.len() == ids.len() { top_frames.into_iter().fold(0.0, f64::max) + 40.0 } else { 0.0 };
@@ -600,7 +610,7 @@ impl Editor {
         let parent = {
             let e = self.engine.borrow();
             match e.selection() {
-                [id] if e.document().get(*id).is_some_and(|n| n.kind == NodeKind::Frame) => *id,
+                [id] if e.document().get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Frame | NodeKind::Component)) => *id,
                 [id] => e.document().get(*id).and_then(|n| n.parent).unwrap_or(e.current_page()),
                 _ => e.current_page(),
             }
@@ -629,7 +639,7 @@ impl Editor {
         let target = {
             let e = self.engine.borrow();
             match e.selection() {
-                [id] if e.document().get(*id).is_some_and(|n| n.kind == NodeKind::Frame && n.props.layout_mode == fg_model::LayoutMode::None) => Some(*id),
+                [id] if e.document().get(*id).is_some_and(|n| n.kind.is_frame_like() && n.props.layout_mode == fg_model::LayoutMode::None) => Some(*id),
                 _ => None,
             }
         };
@@ -878,7 +888,7 @@ impl Editor {
             let in_flow = {
                 let e = self.engine.borrow();
                 let doc = e.document();
-                doc.get(parent).is_some_and(|pp| pp.kind == NodeKind::Frame && pp.props.layout_mode != fg_model::LayoutMode::None)
+                doc.get(parent).is_some_and(|pp| matches!(pp.kind, NodeKind::Frame | NodeKind::Component) && pp.props.layout_mode != fg_model::LayoutMode::None)
                     && sel.iter().all(|id| doc.get(*id).is_some_and(|n| n.parent == Some(parent) && n.props.layout_positioning == fg_model::LayoutPositioning::Auto))
             };
             if in_flow {
@@ -1120,7 +1130,8 @@ impl Editor {
         let editing = self.text_edit.is_some();
         for id in engine.selection() {
             if let Some(c) = corners(*id) {
-                out.push(Overlay { corners: c, color: ACCENT, width: if editing { 1.0 } else { 1.5 }, label: None });
+                let purple = doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component | NodeKind::Instance));
+                out.push(Overlay { corners: c, color: if purple { COMPONENT } else { ACCENT }, width: if editing { 1.0 } else { 1.5 }, label: None });
             }
         }
         // Handles and size label for a single selection.
@@ -1190,6 +1201,25 @@ impl Editor {
 
     fn canvas_element(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (overlays, handles, marquee, size_label, animating) = self.overlays();
+        let labels: Vec<(KPoint, String, u32)> = {
+            let e = self.engine.borrow();
+            let doc = e.document();
+            doc.get(e.current_page())
+                .map(|p| p.children.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|c| doc.get(c))
+                .filter(|n| n.kind.is_frame_like() && n.props.visible)
+                .map(|n| {
+                    let (glyph, color) = match n.kind {
+                        NodeKind::Component => ("❖ ", COMPONENT),
+                        NodeKind::Instance => ("◇ ", COMPONENT),
+                        _ => ("", TEXT_FRAME_LABEL),
+                    };
+                    (KPoint::new(n.props.x, n.props.y), format!("{glyph}{}", n.props.name), color)
+                })
+                .collect()
+        };
         if animating {
             self.wake_after(Duration::from_millis(250), cx);
         }
@@ -1219,6 +1249,7 @@ impl Editor {
                     canvas::paint_document(&mut tiles.borrow_mut(), doc, page, bg, &camera, bounds, window)
                 };
                 canvas::paint_overlays(&overlays, &camera, bounds, window, cx);
+                canvas::paint_frame_labels(&labels, &camera, bounds, window, cx);
                 canvas::paint_guides(&guides, &camera, bounds, window);
                 canvas::paint_handles(&handles, marquee, size_label.as_ref(), &camera, bounds, window, cx);
                 if let Some(edit) = &text_edit {

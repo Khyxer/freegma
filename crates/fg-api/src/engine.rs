@@ -148,6 +148,7 @@ impl Engine {
         let result = run(&mut tx, cmd).and_then(|v| {
             if mutation {
                 refit_groups(&mut tx)?;
+                sync_instances(&mut tx)?;
                 relayout(&mut tx)?;
             }
             Ok(v)
@@ -263,8 +264,26 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
     if matches!(spec.kind, NodeKind::Document | NodeKind::Page) {
         return Err(ApiError::Invalid(format!("use create_page to add pages, not create_nodes with type {}", spec.kind)));
     }
-    if !spec.children.is_empty() && !matches!(spec.kind, NodeKind::Frame | NodeKind::Group) {
+    if !spec.children.is_empty() && !(spec.kind.is_frame_like() || spec.kind == NodeKind::Group) {
         return Err(ApiError::Invalid(format!("{} nodes can't have children; use a FRAME or GROUP", spec.kind)));
+    }
+    guard_structure(tx.doc, parent, "add layers to")?;
+    if spec.kind == NodeKind::Instance && spec.children.is_empty() {
+        // {"type": "INSTANCE", "component_id": "1:2", ...overrides}
+        let Some(Some(comp)) = spec.props.component_id else {
+            return Err(ApiError::Invalid("an INSTANCE needs \"component_id\" (or use create_instance)".into()));
+        };
+        let id = instantiate(tx, comp, parent, index)?;
+        let mut patch = spec.props.clone();
+        patch.component_id = None;
+        if !patch.is_empty() {
+            tx.apply(Op::Set { id, patch: Box::new(patch) })?;
+        }
+        if let Some(r) = &spec.reference {
+            tx.refs.insert(r.trim_start_matches('$').to_string(), id);
+        }
+        out.push(json!({"id": id.to_string(), "type": "INSTANCE", "name": tx.doc.node(id)?.props.name}));
+        return Ok(id);
     }
     let id = tx.doc.alloc_id();
     let mut props = spec.kind.default_props();
@@ -368,6 +387,255 @@ fn refit_groups(tx: &mut Tx) -> Result<(), ApiError> {
     Ok(())
 }
 
+// ---- Components and instances -------------------------------------------------
+//
+// An instance's children are real nodes, each pointing at the node it mirrors
+// in the main component (`component_source`). Editing a property inside an
+// instance records it in `overridden`; when the main component changes, every
+// non-overridden property, the children list and their order are synced.
+
+/// Nearest enclosing instance (strictly above `id`).
+fn enclosing_instance(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let mut cur = doc.get(id)?.parent;
+    while let Some(p) = cur {
+        let n = doc.get(p)?;
+        if n.kind == NodeKind::Instance {
+            return Some(p);
+        }
+        cur = n.parent;
+    }
+    None
+}
+
+/// Top-most instance containing `id` (or `id` itself if it's a top-level instance).
+fn outermost_instance(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let mut found = doc.get(id).filter(|n| n.kind == NodeKind::Instance).map(|_| id);
+    let mut cur = doc.get(id)?.parent;
+    while let Some(p) = cur {
+        let n = doc.get(p)?;
+        if n.kind == NodeKind::Instance {
+            found = Some(p);
+        }
+        cur = n.parent;
+    }
+    found
+}
+
+/// Main component containing `id` (inclusive).
+fn component_of(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let mut cur = Some(id);
+    while let Some(c) = cur {
+        let n = doc.get(c)?;
+        if n.kind == NodeKind::Component {
+            return Some(c);
+        }
+        cur = n.parent;
+    }
+    None
+}
+
+/// Instances mirror their component's structure: layers can't be added,
+/// removed or moved inside them.
+fn guard_structure(doc: &Document, id: NodeId, action: &str) -> Result<(), ApiError> {
+    let inst = if doc.get(id).is_some_and(|n| n.kind == NodeKind::Instance) { Some(id) } else { enclosing_instance(doc, id) };
+    if let Some(inst) = inst {
+        let comp = doc.get(inst).and_then(|n| n.props.component_id).map_or("?".into(), |c| c.to_string());
+        return Err(ApiError::Invalid(format!(
+            "can't {action} {id}: it's inside instance {inst}, whose structure comes from main component {comp}. \
+             Edit the main component, hide layers with \"visible\": false, or detach_instance first."
+        )));
+    }
+    Ok(())
+}
+
+/// Copies `src` (from a main component) under `parent` as mirrored layers.
+fn copy_mirrored(tx: &mut Tx, src: NodeId, parent: NodeId, index: usize) -> Result<NodeId, ApiError> {
+    let n = tx.doc.node(src)?.clone();
+    let id = tx.doc.alloc_id();
+    let mut props = n.props.clone();
+    props.component_source = Some(src);
+    props.overridden.clear();
+    tx.apply(Op::Insert { id, kind: n.kind, parent, index, props: Box::new(props) })?;
+    for c in n.children {
+        copy_mirrored(tx, c, id, usize::MAX)?;
+    }
+    Ok(id)
+}
+
+/// Creates an instance of `comp` under `parent`.
+fn instantiate(tx: &mut Tx, comp: NodeId, parent: NodeId, index: usize) -> Result<NodeId, ApiError> {
+    let c = tx.doc.node(comp)?.clone();
+    if c.kind != NodeKind::Component {
+        return Err(ApiError::Invalid(format!("{comp} is a {}, not a COMPONENT", c.kind)));
+    }
+    if tx.doc.is_ancestor(comp, parent) {
+        return Err(ApiError::Invalid("a component can't contain an instance of itself".into()));
+    }
+    let id = tx.doc.alloc_id();
+    let mut props = c.props.clone();
+    props.component_id = Some(comp);
+    props.component_source = None;
+    props.overridden.clear();
+    props.x = 0.0;
+    props.y = 0.0;
+    tx.apply(Op::Insert { id, kind: NodeKind::Instance, parent, index, props: Box::new(props) })?;
+    for ch in c.children {
+        copy_mirrored(tx, ch, id, usize::MAX)?;
+    }
+    Ok(id)
+}
+
+const NEVER_SYNCED: &[&str] = &["component_id", "component_source", "overridden"];
+/// The instance root keeps its own placement.
+const ROOT_OWN: &[&str] = &["x", "y", "rotation", "layout_positioning", "layout_sizing_horizontal", "layout_sizing_vertical"];
+
+fn props_map(p: &fg_model::Props) -> serde_json::Map<String, Value> {
+    match serde_json::to_value(p.to_patch()).expect("serializable") {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    }
+}
+
+/// Copies non-overridden properties from `src` to `target`.
+fn sync_props(tx: &mut Tx, target: NodeId, src: NodeId, root: bool) -> Result<(), ApiError> {
+    let t = tx.doc.node(target)?.clone();
+    let sn = tx.doc.node(src)?.clone();
+    if !root && t.kind != sn.kind {
+        let inv = tx.doc.apply(&Op::SetKind { id: target, kind: sn.kind })?;
+        tx.revert.push(inv);
+    }
+    let smap = props_map(&sn.props);
+    let tmap = props_map(&t.props);
+    let mut patch = serde_json::Map::new();
+    // Auto-sized text measures itself (its content may be overridden).
+    let auto_text = t.kind == NodeKind::Text && sn.props.text_auto_resize != fg_model::TextAutoResize::None;
+    for (k, v) in smap {
+        if NEVER_SYNCED.contains(&k.as_str()) || (root && ROOT_OWN.contains(&k.as_str())) || t.props.overridden.contains(&k) {
+            continue;
+        }
+        if auto_text && (k == "width" && sn.props.text_auto_resize == fg_model::TextAutoResize::WidthAndHeight || k == "height") {
+            continue;
+        }
+        if tmap.get(&k) != Some(&v) {
+            patch.insert(k, v);
+        }
+    }
+    if !patch.is_empty() {
+        let patch: PropsPatch = serde_json::from_value(Value::Object(patch)).expect("valid patch");
+        let inv = tx.doc.apply(&Op::Set { id: target, patch: Box::new(patch) })?;
+        tx.revert.push(inv);
+    }
+    if auto_text {
+        let props = tx.doc.node(target)?.props.clone();
+        let (w, h) = fg_render::text::measure(&props);
+        set_box(tx, target, None, None, Some(w), Some(h))?;
+    }
+    Ok(())
+}
+
+/// Makes `target`'s children mirror `src`'s: same layers, same order.
+fn sync_children(tx: &mut Tx, target: NodeId, src: NodeId) -> Result<(), ApiError> {
+    let s_children = tx.doc.node(src)?.children.clone();
+    let t_children = tx.doc.node(target)?.children.clone();
+    let mut map: HashMap<NodeId, NodeId> = HashMap::new();
+    for c in &t_children {
+        match tx.doc.node(*c)?.props.component_source {
+            Some(s) if s_children.contains(&s) && !map.contains_key(&s) => {
+                map.insert(s, *c);
+            }
+            _ => {
+                let inv = tx.doc.apply(&Op::Remove { id: *c })?;
+                tx.revert.push(inv);
+            }
+        }
+    }
+    for (i, s) in s_children.iter().enumerate() {
+        match map.get(s).copied() {
+            Some(c) => {
+                sync_props(tx, c, *s, false)?;
+                sync_children(tx, c, *s)?;
+                let pos = tx.doc.node(target)?.children.iter().position(|x| *x == c);
+                if pos != Some(i) {
+                    let inv = tx.doc.apply(&Op::Move { id: c, parent: target, index: i })?;
+                    tx.revert.push(inv);
+                }
+            }
+            None => {
+                copy_mirrored(tx, *s, target, i)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sync_instance(tx: &mut Tx, inst: NodeId) -> Result<(), ApiError> {
+    let Some(comp) = tx.doc.get(inst).and_then(|n| n.props.component_id) else { return Ok(()) };
+    if tx.doc.get(comp).is_none_or(|c| c.kind != NodeKind::Component) {
+        return Ok(()); // main component deleted: the instance keeps its last state
+    }
+    sync_props(tx, inst, comp, true)?;
+    sync_children(tx, inst, comp)?;
+    Ok(())
+}
+
+/// Brings instances up to date after a change: instances of edited
+/// components (propagating through nested components) and instances whose
+/// own layers were edited (overrides, swaps, resets).
+fn sync_instances(tx: &mut Tx) -> Result<(), ApiError> {
+    let mut queue: Vec<NodeId> = vec![];
+    let mut direct: Vec<NodeId> = vec![];
+    for id in tx.touched.clone() {
+        if tx.doc.get(id).is_none() {
+            continue;
+        }
+        if let Some(c) = component_of(tx.doc, id)
+            && !queue.contains(&c)
+        {
+            queue.push(c);
+        }
+        if let Some(i) = outermost_instance(tx.doc, id)
+            && !direct.contains(&i)
+        {
+            direct.push(i);
+        }
+    }
+    if queue.is_empty() && direct.is_empty() {
+        return Ok(());
+    }
+    let mut done = std::collections::HashSet::new();
+    let mut synced = vec![];
+    let mut rounds = 0;
+    while let Some(comp) = queue.pop() {
+        rounds += 1;
+        if !done.insert(comp) || rounds > 256 {
+            continue;
+        }
+        // Nested instances are synced through their outer instance.
+        let instances: Vec<NodeId> = tx
+            .doc
+            .descendants(NodeId::ROOT)
+            .into_iter()
+            .filter(|i| tx.doc.get(*i).is_some_and(|n| n.kind == NodeKind::Instance && n.props.component_id == Some(comp)))
+            .filter(|i| enclosing_instance(tx.doc, *i).is_none())
+            .collect();
+        for inst in instances {
+            sync_instance(tx, inst)?;
+            synced.push(inst);
+            if let Some(outer) = tx.doc.get(inst).and_then(|n| n.parent).and_then(|p| component_of(tx.doc, p)) {
+                queue.push(outer);
+            }
+        }
+    }
+    for inst in direct {
+        if !synced.contains(&inst) {
+            sync_instance(tx, inst)?;
+            synced.push(inst);
+        }
+    }
+    tx.touched.extend(synced);
+    Ok(())
+}
+
 // ---- Auto layout --------------------------------------------------------------
 //
 // Auto layout frames position (and optionally size) their children. Results
@@ -378,7 +646,7 @@ fn refit_groups(tx: &mut Tx) -> Result<(), ApiError> {
 use fg_model::{CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, PrimaryAlign};
 
 fn is_auto_layout(doc: &Document, id: NodeId) -> bool {
-    doc.get(id).is_some_and(|n| n.kind == NodeKind::Frame && n.props.layout_mode != LayoutMode::None)
+    doc.get(id).is_some_and(|n| n.kind.is_frame_like() && n.props.layout_mode != LayoutMode::None)
 }
 
 fn round2(v: f64) -> f64 {
@@ -669,7 +937,31 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 if u.props.is_empty() {
                     continue;
                 }
-                tx.apply(Op::Set { id, patch: Box::new(u.props) })?;
+                if u.props.component_source.is_some() || u.props.overridden.is_some() {
+                    return Err(ApiError::Invalid("component_source and overridden are managed by Freegma".into()));
+                }
+                let mut patch = u.props;
+                let node = tx.doc.node(id)?;
+                let is_inst_root = node.kind == NodeKind::Instance && enclosing_instance(tx.doc, id).is_none();
+                if patch.component_id.is_some() && !is_inst_root {
+                    return Err(ApiError::Invalid("component_id can only be changed on an instance (to swap it)".into()));
+                }
+                if node.kind == NodeKind::Instance || enclosing_instance(tx.doc, id).is_some() {
+                    // Local edits inside instances become overrides.
+                    let mut overridden = node.props.overridden.clone();
+                    if let Value::Object(m) = serde_json::to_value(&patch).expect("serializable") {
+                        for k in m.keys() {
+                            let own = is_inst_root && (ROOT_OWN.contains(&k.as_str()) || k == "component_id");
+                            if !own && !overridden.contains(k) {
+                                overridden.push(k.clone());
+                            }
+                        }
+                    }
+                    if overridden != node.props.overridden {
+                        patch.overridden = Some(overridden);
+                    }
+                }
+                tx.apply(Op::Set { id, patch: Box::new(patch) })?;
                 fit_text(tx, id)?;
                 n += 1;
             }
@@ -687,6 +979,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 if id == fg_model::NodeId::ROOT {
                     return Err(fg_model::DocumentError::Root.into());
                 }
+                if enclosing_instance(tx.doc, id).is_some() {
+                    guard_structure(tx.doc, id, "delete")?;
+                }
                 tx.apply(Op::Remove { id })?;
                 deleted.push(id.to_string());
             }
@@ -695,6 +990,12 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
         Command::MoveNodes(p) => {
             let parent = tx.resolve(&p.parent)?;
             let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            guard_structure(tx.doc, parent, "move layers into")?;
+            for id in &ids {
+                if enclosing_instance(tx.doc, *id).is_some() {
+                    guard_structure(tx.doc, *id, "move")?;
+                }
+            }
             for (i, id) in ids.iter().enumerate() {
                 let index = p.index.map_or(usize::MAX, |idx| idx + i);
                 tx.apply(Op::Move { id: *id, parent, index })?;
@@ -706,6 +1007,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             let mut out = vec![];
             for r in &p.ids {
                 let src = tx.resolve(r)?;
+                if enclosing_instance(tx.doc, src).is_some() {
+                    guard_structure(tx.doc, src, "duplicate")?;
+                }
                 let n = tx.doc.node(src)?;
                 let parent = n.parent.ok_or(fg_model::DocumentError::Root)?;
                 if n.kind == NodeKind::Page {
@@ -721,6 +1025,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
             let Some(first) = ids.first() else { return Err(ApiError::Invalid("nothing to group".into())) };
             let parent = tx.doc.node(*first)?.parent.ok_or(fg_model::DocumentError::Root)?;
+            if enclosing_instance(tx.doc, *first).is_some() {
+                guard_structure(tx.doc, *first, "group")?;
+            }
             if ids.iter().any(|id| tx.doc.get(*id).and_then(|n| n.parent) != Some(parent)) {
                 return Err(ApiError::Invalid("all nodes must have the same parent to be grouped".into()));
             }
@@ -787,6 +1094,94 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             }
             *tx.selection = freed.iter().filter_map(|s| s.parse().ok()).collect();
             json!({"ungrouped": freed})
+        }
+        Command::CreateComponent(p) => {
+            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            let target = match ids.as_slice() {
+                [id] if tx.doc.node(*id)?.kind == NodeKind::Frame => *id,
+                [] => return Err(ApiError::Invalid("nothing to turn into a component".into())),
+                _ => {
+                    let r = run(tx, Command::GroupNodes(GroupNodesParams { ids: p.ids.clone(), kind: Some(GroupKind::Frame), name: None }))?;
+                    r["id"].as_str().and_then(|s| s.parse().ok()).expect("group id")
+                }
+            };
+            if let Some(i) = enclosing_instance(tx.doc, target) {
+                return Err(ApiError::Invalid(format!("{target} is inside instance {i}; detach it first")));
+            }
+            tx.apply(Op::SetKind { id: target, kind: NodeKind::Component })?;
+            let mut patch = PropsPatch::default();
+            if let Some(name) = p.name {
+                patch.name = Some(name);
+            } else if tx.doc.node(target)?.props.name == "Frame" {
+                patch.name = Some("Component".into());
+            }
+            if !patch.is_empty() {
+                tx.apply(Op::Set { id: target, patch: Box::new(patch) })?;
+            }
+            *tx.selection = vec![target];
+            json!({"id": target.to_string()})
+        }
+        Command::CreateInstance(p) => {
+            let comp = tx.resolve(&p.component)?;
+            let parent = match &p.parent {
+                Some(r) => tx.resolve(r)?,
+                None => *tx.current_page,
+            };
+            guard_structure(tx.doc, parent, "add layers to")?;
+            let id = instantiate(tx, comp, parent, p.index.unwrap_or(usize::MAX))?;
+            if p.x.is_some() || p.y.is_some() {
+                tx.apply(Op::Set { id, patch: Box::new(PropsPatch { x: p.x, y: p.y, ..Default::default() }) })?;
+            }
+            if let Some(r) = &p.reference {
+                tx.refs.insert(r.trim_start_matches('$').to_string(), id);
+            }
+            json!({"id": id.to_string(), "tree": tree::tree_text(tx.doc, id, None)})
+        }
+        Command::DetachInstance(p) => {
+            let mut out = vec![];
+            for r in &p.ids {
+                let id = tx.resolve(r)?;
+                if tx.doc.node(id)?.kind != NodeKind::Instance {
+                    return Err(ApiError::Invalid(format!("{id} is not an instance")));
+                }
+                if enclosing_instance(tx.doc, id).is_some() {
+                    guard_structure(tx.doc, id, "detach")?;
+                }
+                tx.apply(Op::SetKind { id, kind: NodeKind::Frame })?;
+                tx.apply(Op::Set { id, patch: Box::new(PropsPatch { component_id: Some(None), overridden: Some(vec![]), ..Default::default() }) })?;
+                // Mirrored layers become ordinary layers; nested instances stay
+                // instances of their own component and resync from it.
+                let mut stack: Vec<NodeId> = tx.doc.node(id)?.children.clone();
+                while let Some(c) = stack.pop() {
+                    let cn = tx.doc.node(c)?.clone();
+                    tx.apply(Op::Set { id: c, patch: Box::new(PropsPatch { component_source: Some(None), overridden: Some(vec![]), ..Default::default() }) })?;
+                    if cn.kind != NodeKind::Instance {
+                        stack.extend(cn.children);
+                    } else {
+                        for g in tx.doc.descendants(c).into_iter().skip(1) {
+                            let inv = tx.doc.apply(&Op::Remove { id: g }).ok();
+                            if let Some(inv) = inv {
+                                tx.revert.push(inv);
+                            }
+                        }
+                    }
+                }
+                out.push(id.to_string());
+            }
+            json!({"detached": out})
+        }
+        Command::ResetOverrides(p) => {
+            let mut n = 0;
+            for r in &p.ids {
+                let id = tx.resolve(r)?;
+                for d in tx.doc.descendants(id) {
+                    if !tx.doc.node(d)?.props.overridden.is_empty() {
+                        tx.apply(Op::Set { id: d, patch: Box::new(PropsPatch { overridden: Some(vec![]), ..Default::default() }) })?;
+                        n += 1;
+                    }
+                }
+            }
+            json!({"reset": n})
         }
         Command::CreatePage(p) => {
             let id = tx.doc.alloc_id();

@@ -57,6 +57,12 @@ Auto layout (prefer it for UI: no coordinates to compute, content reflows)
 - x/y of children in auto layout are computed for you; "layout_positioning": "ABSOLUTE" opts a child out.
 - Example card: {"type":"FRAME","layout_mode":"VERTICAL","item_spacing":12,"padding_left":24,"padding_right":24,"padding_top":24,"padding_bottom":24,"width":320,"layout_sizing_vertical":"HUG","children":[{"type":"TEXT","characters":"Title","font_size":20,"font_weight":700},{"type":"TEXT","characters":"Body","layout_sizing_horizontal":"FILL"}]}
 
+Components (reuse instead of copying)
+- create_component turns a frame into a main COMPONENT; create_instance places INSTANCEs of it (or create_nodes with {"type":"INSTANCE","component_id":"1:2"}).
+- Editing the component updates every instance. Changing a property on a layer inside an instance makes it an override (listed in "overridden"); reset_overrides undoes that.
+- Instances can't gain or lose layers: change the main component, hide a layer with "visible": false, or detach_instance.
+- Swap an instance to another component by updating its "component_id".
+
 Working efficiently
 - Start with get_document, then get_tree (compact text outline; only non-default properties are listed).
 - Build whole structures in one create_nodes call using nested "children". Give nodes a "ref" and refer to them as "$ref" later in the same request.
@@ -214,6 +220,74 @@ mod tests {
         assert_eq!(bounds(&e, "1:3"), (0.0, 40.0, 50.0, 20.0));
         assert_eq!(bounds(&e, "1:4"), (250.0, 30.0, 50.0, 40.0));
         assert_eq!(bounds(&e, "1:5"), (7.0, 7.0, 50.0, 60.0), "absolute children keep their position");
+    }
+
+    #[test]
+    fn components_sync_to_instances_with_overrides() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "name": "Button", "width": 120, "height": 40, "fills": ["#0D99FF"],
+            "children": [{"type": "TEXT", "ref": "label", "characters": "OK", "fills": ["#FFFFFF"]}]}]})).unwrap();
+        let c = exec(&mut e, json!({"command": "create_component", "ids": ["1:2"]})).unwrap();
+        assert_eq!(c["id"], "1:2");
+        assert_eq!(e.document().node("1:2".parse().unwrap()).unwrap().kind, fg_model::NodeKind::Component);
+        let a = exec(&mut e, json!({"command": "create_instance", "component": "1:2", "x": 200})).unwrap();
+        let b = exec(&mut e, json!({"command": "create_instance", "component": "1:2", "x": 400})).unwrap();
+        let (a, b) = (a["id"].as_str().unwrap().to_string(), b["id"].as_str().unwrap().to_string());
+        let child = |e: &Engine, inst: &str| e.document().node(inst.parse().unwrap()).unwrap().children[0];
+
+        // Override the label text in instance A.
+        let a_label = child(&e, &a).to_string();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": a_label, "characters": "Cancelar"}]})).unwrap();
+
+        // Main component changes: color and label color propagate; A keeps its text.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "fills": ["#14AE5C"]}, {"id": "1:3", "characters": "Aceptar", "fills": ["#000000"]}]})).unwrap();
+        let doc = e.document();
+        let fill = |id: &str| doc.node(id.parse().unwrap()).unwrap().props.fills[0].clone();
+        assert_eq!(fill(&a), fill("1:2"));
+        assert_eq!(fill(&b), fill("1:2"));
+        let al = doc.node(child(&e, &a)).unwrap();
+        let bl = doc.node(child(&e, &b)).unwrap();
+        assert_eq!(al.props.characters, "Cancelar");
+        assert!(al.props.width > bl.props.width, "overridden text keeps measuring itself: {} vs {}", al.props.width, bl.props.width);
+        assert_eq!(bl.props.characters, "Aceptar");
+        assert_eq!(al.props.fills, bl.props.fills, "non-overridden props still sync");
+        assert_eq!(doc.node(a.parse().unwrap()).unwrap().props.x, 200.0, "instances keep their position");
+
+        // Adding a layer to the component adds it to every instance.
+        exec(&mut e, json!({"command": "create_nodes", "parent": "1:2", "nodes": [{"type": "ELLIPSE", "width": 8, "height": 8}]})).unwrap();
+        assert_eq!(e.document().node(b.parse().unwrap()).unwrap().children.len(), 2);
+
+        // Structure inside instances is protected.
+        let err = exec(&mut e, json!({"command": "delete_nodes", "ids": [a_label]})).unwrap_err().to_string();
+        assert!(err.contains("main component"), "{err}");
+
+        // Reset overrides brings A back in line; detach makes B independent.
+        exec(&mut e, json!({"command": "reset_overrides", "ids": [a.clone()]})).unwrap();
+        assert_eq!(e.document().node(child(&e, &a)).unwrap().props.characters, "Aceptar");
+        exec(&mut e, json!({"command": "detach_instance", "ids": [b.clone()]})).unwrap();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:3", "characters": "Listo"}]})).unwrap();
+        assert_eq!(e.document().node(child(&e, &a)).unwrap().props.characters, "Listo");
+        assert_eq!(e.document().node(child(&e, &b)).unwrap().props.characters, "Aceptar");
+
+        // Undo the whole thing step by step works.
+        for _ in 0..8 {
+            exec(&mut e, json!({"command": "undo"})).unwrap();
+        }
+        assert_eq!(e.document().node("1:2".parse().unwrap()).unwrap().kind, fg_model::NodeKind::Component);
+    }
+
+    #[test]
+    fn nested_components_propagate() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "COMPONENT", "name": "Icon", "width": 16, "height": 16, "fills": ["#FF0000"]}]})).unwrap();
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "COMPONENT", "ref": "card", "name": "Card", "width": 100, "height": 100,
+            "children": [{"type": "INSTANCE", "component_id": "1:2"}]}]})).unwrap();
+        let card = e.document().find_by_name("Card").unwrap();
+        let card_inst = exec(&mut e, json!({"command": "create_instance", "component": card.to_string()})).unwrap()["id"].as_str().unwrap().to_string();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "fills": ["#00FF00"]}]})).unwrap();
+        let doc = e.document();
+        let inner = doc.node(card_inst.parse().unwrap()).unwrap().children[0];
+        assert_eq!(doc.node(inner).unwrap().props.fills, doc.node("1:2".parse().unwrap()).unwrap().props.fills);
     }
 
     #[test]

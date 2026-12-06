@@ -158,6 +158,11 @@ impl Document {
         self.nodes.len() <= 1
     }
 
+    /// First node (pre-order) with this exact name.
+    pub fn find_by_name(&self, name: &str) -> Option<NodeId> {
+        self.descendants(NodeId::ROOT).into_iter().find(|id| self.nodes[id].props.name == name)
+    }
+
     /// The page containing `id` (or `id` itself if it is a page).
     pub fn page_of(&self, mut id: NodeId) -> Option<NodeId> {
         loop {
@@ -224,7 +229,7 @@ impl Document {
         let ok = match child_kind {
             NodeKind::Document => false,
             NodeKind::Page => p.kind == NodeKind::Document,
-            _ => matches!(p.kind, NodeKind::Page | NodeKind::Frame | NodeKind::Group),
+            _ => matches!(p.kind, NodeKind::Page | NodeKind::Group) || p.kind.is_frame_like(),
         };
         if ok {
             Ok(())
@@ -281,6 +286,17 @@ impl Document {
                 let node = self.nodes.get_mut(id).ok_or(DocumentError::NotFound(*id))?;
                 let inv = node.props.apply(patch);
                 vec![Op::Set { id: *id, patch: Box::new(inv) }]
+            }
+            Op::SetKind { id, kind } => {
+                let node = self.nodes.get_mut(id).ok_or(DocumentError::NotFound(*id))?;
+                if matches!(node.kind, NodeKind::Document | NodeKind::Page) || matches!(kind, NodeKind::Document | NodeKind::Page) {
+                    return Err(DocumentError::Root);
+                }
+                if !node.children.is_empty() && !kind.is_container() {
+                    return Err(DocumentError::InvalidParent { child: node.children[0], child_kind: node.kind, parent: *id, parent_kind: *kind });
+                }
+                let old = std::mem::replace(&mut node.kind, *kind);
+                vec![Op::SetKind { id: *id, kind: old }]
             }
             Op::Move { id, parent, index } => {
                 let node = self.node(*id)?;

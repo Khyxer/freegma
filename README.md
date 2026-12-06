@@ -25,7 +25,8 @@ Canvas: wheel pans · Ctrl+wheel zooms · middle-drag / Space+drag pans · click
 drag moves · handles resize (Shift keeps ratio) · arrows nudge (Shift = 10px) · Enter edits
 text / enters a frame · Esc selects the parent · Delete · Ctrl+Z / Ctrl+Shift+Z · Ctrl+S ·
 Shift+1 fit · Shift+0 100% · Ctrl+= / Ctrl+- zoom · Ctrl+C/X/V · Ctrl+D duplicate ·
-Ctrl+G group · Ctrl+Shift+G ungroup · Ctrl+Alt+G wrap in frame · hold Ctrl to disable snapping.
+Ctrl+G group · Ctrl+Shift+G ungroup · Ctrl+Alt+G wrap in frame · Shift+A auto layout ·
+Ctrl+Alt+K create component · Ctrl+Alt+B detach instance · hold Ctrl to disable snapping.
 
 ## Agents (MCP)
 
@@ -44,7 +45,8 @@ claude mcp add freegma -- /path/to/target/release/fg mcp --live
 
 Tools: `get_document`, `get_tree`, `get_nodes`, `find_nodes`, `create_nodes` (nested trees,
 `$refs`), `update_nodes`, `delete_nodes`, `move_nodes`, `create_page`, `set_current_page`,
-`duplicate_nodes`, `group_nodes`, `ungroup_nodes`, `get_selection`, `set_selection`, `batch` (atomic), `undo`/`redo` (per author), `render` (PNG).
+`duplicate_nodes`, `group_nodes`, `ungroup_nodes`, `create_component`, `create_instance`,
+`detach_instance`, `reset_overrides`, `get_selection`, `set_selection`, `batch` (atomic), `undo`/`redo` (per author), `render` (PNG).
 
 ## Scripting without MCP
 

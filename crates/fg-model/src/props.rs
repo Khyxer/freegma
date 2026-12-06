@@ -145,6 +145,12 @@ props! {
     layout_sizing_vertical: LayoutSizing = LayoutSizing::Fixed,
     /// Children of auto layout frames: ABSOLUTE opts out of the flow (keeps its x/y).
     layout_positioning: LayoutPositioning = LayoutPositioning::Auto,
+    /// Instances only: the main component they mirror. Changing it swaps the instance to another component.
+    component_id: Option<crate::NodeId> = None,
+    /// Inside instances (managed by Freegma): the node in the main component this layer mirrors.
+    component_source: Option<crate::NodeId> = None,
+    /// Inside instances (managed by Freegma): properties changed locally, which component updates won't overwrite.
+    overridden: Vec<String> = Vec::new(),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

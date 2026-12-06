@@ -147,6 +147,42 @@ pub struct UngroupNodesParams {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CreateComponentParams {
+    /// A frame to turn into a component, or several siblings to wrap in a new component.
+    pub ids: Vec<NodeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInstanceParams {
+    /// The main component to instantiate.
+    pub component: NodeRef,
+    /// Parent for the instance. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeRef>,
+    /// Position among the parent's children (0 = bottom). Defaults to the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Name to refer to the instance as "$ref" later in the same request.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceIdsParams {
+    /// Instances (or layers inside instances, for reset_overrides).
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePageParams {
     pub name: String,
 }
@@ -203,7 +239,8 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
             "type": "object",
             "properties": {"command": {"type": "string", "enum": [
                 "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
-                "group_nodes", "ungroup_nodes", "create_page",
+                "group_nodes", "ungroup_nodes", "create_component", "create_instance", "detach_instance",
+                "reset_overrides", "create_page",
                 "set_current_page", "set_selection", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
             ]}},
             "required": ["command"]
@@ -226,6 +263,10 @@ pub enum Command {
     DuplicateNodes(DuplicateNodesParams),
     GroupNodes(GroupNodesParams),
     UngroupNodes(UngroupNodesParams),
+    CreateComponent(CreateComponentParams),
+    CreateInstance(CreateInstanceParams),
+    DetachInstance(InstanceIdsParams),
+    ResetOverrides(InstanceIdsParams),
     CreatePage(CreatePageParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
@@ -248,6 +289,10 @@ impl Command {
                 | Command::DuplicateNodes(_)
                 | Command::GroupNodes(_)
                 | Command::UngroupNodes(_)
+                | Command::CreateComponent(_)
+                | Command::CreateInstance(_)
+                | Command::DetachInstance(_)
+                | Command::ResetOverrides(_)
                 | Command::CreatePage(_)
                 | Command::Batch(_)
         )
@@ -266,6 +311,10 @@ impl Command {
             Command::DuplicateNodes(_) => "duplicate_nodes",
             Command::GroupNodes(_) => "group_nodes",
             Command::UngroupNodes(_) => "ungroup_nodes",
+            Command::CreateComponent(_) => "create_component",
+            Command::CreateInstance(_) => "create_instance",
+            Command::DetachInstance(_) => "detach_instance",
+            Command::ResetOverrides(_) => "reset_overrides",
             Command::CreatePage(_) => "create_page",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",
