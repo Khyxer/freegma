@@ -169,9 +169,30 @@ pub struct CreateInstanceParams {
     pub x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<f64>,
+    /// For a COMPONENT_SET (or a variant): the variant to use, e.g. {"size": "lg"}. Defaults to the first variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<std::collections::BTreeMap<String, String>>,
     /// Name to refer to the instance as "$ref" later in the same request.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CombineAsVariantsParams {
+    /// Sibling components to put in a new COMPONENT_SET. Name them like "size=lg, state=hover" to define properties.
+    pub ids: Vec<NodeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVariantParams {
+    /// Instances of variant components.
+    pub ids: Vec<NodeRef>,
+    /// Property values to switch to, e.g. {"state": "hover"}. Unspecified properties keep their value.
+    pub properties: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -240,7 +261,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
             "properties": {"command": {"type": "string", "enum": [
                 "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
                 "group_nodes", "ungroup_nodes", "create_component", "create_instance", "detach_instance",
-                "reset_overrides", "create_page",
+                "reset_overrides", "combine_as_variants", "set_variant", "create_page",
                 "set_current_page", "set_selection", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
             ]}},
             "required": ["command"]
@@ -267,6 +288,8 @@ pub enum Command {
     CreateInstance(CreateInstanceParams),
     DetachInstance(InstanceIdsParams),
     ResetOverrides(InstanceIdsParams),
+    CombineAsVariants(CombineAsVariantsParams),
+    SetVariant(SetVariantParams),
     CreatePage(CreatePageParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
@@ -293,6 +316,8 @@ impl Command {
                 | Command::CreateInstance(_)
                 | Command::DetachInstance(_)
                 | Command::ResetOverrides(_)
+                | Command::CombineAsVariants(_)
+                | Command::SetVariant(_)
                 | Command::CreatePage(_)
                 | Command::Batch(_)
         )
@@ -315,6 +340,8 @@ impl Command {
             Command::CreateInstance(_) => "create_instance",
             Command::DetachInstance(_) => "detach_instance",
             Command::ResetOverrides(_) => "reset_overrides",
+            Command::CombineAsVariants(_) => "combine_as_variants",
+            Command::SetVariant(_) => "set_variant",
             Command::CreatePage(_) => "create_page",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",

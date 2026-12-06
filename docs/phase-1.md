@@ -127,8 +127,25 @@ windows), so the app intentionally doesn't render then.
   panel sections (Create instance / Go to main / Reset / Detach), Ctrl+Alt+K, Ctrl+Alt+B, and
   top-level frame names drawn on the canvas.
 
+## Variants
+
+- `COMPONENT_SET` holds variant COMPONENTs whose names encode properties
+  (`"size=lg, state=hover"`, the Figma convention). The set's options are the union of
+  properties and values (`fg-api/src/variants.rs`).
+- `combine_as_variants` wraps sibling components in a set (naming any that don't follow the
+  convention). `create_instance` accepts a set plus `variant: {...}`. `set_variant` switches
+  instances by property values, picking the closest variant when the exact combination
+  doesn't exist; unknown properties/values return the available ones.
+- Swapping (variant change or `component_id` update) reuses instance layers with the same name
+  and type, so overrides survive. Variant instances are named after their set.
+- get_tree shows `variant={…}` on instances and `options={…}` on sets; get_nodes adds
+  `variant_properties` / `variant_options`.
+- App: dashed purple outline around sets, Variant section with clickable values on instances,
+  set summary with "Add variant", "Combine as variants" for multi-selected components, and
+  truncated layer names.
+
 ## Next
 
 - Distance labels while moving; wrap in auto layout frames; min/max sizes.
-- Variants (component sets with properties), an assets panel to drag instances in, images (needs a zipped .fgm with assets), gradients, effects.
+- Assets panel to drag instances in, component properties (text/boolean/instance swap), images (needs a zipped .fgm with assets), gradients, effects.
 - Agent proposals: an agent can work on a draft branch the user accepts or rejects.

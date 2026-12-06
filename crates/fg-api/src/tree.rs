@@ -71,7 +71,30 @@ pub fn node_json(doc: &Document, n: &Node) -> Value {
     if let Some(b) = doc.page_bounds(n.id) {
         m.insert("absolute_bounds".into(), json!({"x": b.x0, "y": b.y0, "width": b.width(), "height": b.height()}));
     }
+    variant_info(doc, n, &mut m);
     Value::Object(m)
+}
+
+/// Variant properties of components/instances and the options of sets.
+fn variant_info(doc: &Document, n: &Node, m: &mut Map<String, Value>) {
+    use crate::variants;
+    let comp = match n.kind {
+        NodeKind::Component => Some(n.id),
+        NodeKind::Instance => n.props.component_id,
+        NodeKind::ComponentSet => {
+            m.insert("variant_options".into(), json!(variants::options(doc, n.id)));
+            None
+        }
+        _ => None,
+    };
+    if let Some(c) = comp
+        && let Some(set) = variants::set_of(doc, c)
+    {
+        if let Some(p) = doc.get(c).and_then(|c| variants::parse(&c.props.name)) {
+            m.insert("variant_properties".into(), json!(p));
+        }
+        m.insert("variant_options".into(), json!(variants::options(doc, set)));
+    }
 }
 
 /// Nested JSON tree with only non-default properties.
@@ -146,6 +169,23 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
     retain_relevant(n.kind, &mut diff);
     if diff.contains_key("visible") {
         out.push_str(" hidden");
+    }
+    // Variants: which one an instance uses, and what a set offers.
+    match n.kind {
+        NodeKind::Instance => {
+            if let Some(c) = p.component_id
+                && crate::variants::set_of(doc, c).is_some()
+                && let Some(v) = doc.get(c).map(|c| c.props.name.clone())
+            {
+                let _ = write!(out, " variant={{{v}}}");
+            }
+        }
+        NodeKind::ComponentSet => {
+            let opts = crate::variants::options(doc, id);
+            let s: Vec<String> = opts.iter().map(|(k, v)| format!("{k}:[{}]", v.join(","))).collect();
+            let _ = write!(out, " options={{{}}}", s.join("; "));
+        }
+        _ => {}
     }
     for (k, v) in diff.iter().filter(|(k, _)| !["name", "x", "y", "width", "height", "visible"].contains(&k.as_str())) {
         let _ = write!(out, " {k}={}", compact(v));

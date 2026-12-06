@@ -1122,16 +1122,28 @@ impl Editor {
                     continue;
                 }
                 if let Some(c) = corners(*id) {
-                    out.push(Overlay { corners: c, color: AGENT, width: 2.0, label: (!labeled).then(|| name.clone()) });
+                    out.push(Overlay { corners: c, color: AGENT, width: 2.0, label: (!labeled).then(|| name.clone()), dashed: false });
                     labeled = true;
                 }
+            }
+        }
+        // Component sets live at the top levels; don't scan the whole page every frame.
+        let near_top: Vec<NodeId> = doc
+            .get(page)
+            .map(|p| p.children.iter().flat_map(|c| std::iter::once(*c).chain(doc.get(*c).map(|n| n.children.clone()).unwrap_or_default())).collect())
+            .unwrap_or_default();
+        for id in near_top {
+            if doc.get(id).is_some_and(|n| n.kind == NodeKind::ComponentSet && n.props.visible)
+                && let Some(c) = corners(id)
+            {
+                out.push(Overlay { corners: c, color: COMPONENT, width: 1.0, label: None, dashed: true });
             }
         }
         let editing = self.text_edit.is_some();
         for id in engine.selection() {
             if let Some(c) = corners(*id) {
-                let purple = doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component | NodeKind::Instance));
-                out.push(Overlay { corners: c, color: if purple { COMPONENT } else { ACCENT }, width: if editing { 1.0 } else { 1.5 }, label: None });
+                let purple = doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet));
+                out.push(Overlay { corners: c, color: if purple { COMPONENT } else { ACCENT }, width: if editing { 1.0 } else { 1.5 }, label: None, dashed: false });
             }
         }
         // Handles and size label for a single selection.
@@ -1159,6 +1171,7 @@ impl Editor {
                     color: ACCENT,
                     width: 1.0,
                     label: None,
+                    dashed: false,
                 });
                 handles = Handle::ALL.iter().map(|hd| {
                     let (fx, fy) = hd.pos();
@@ -1190,7 +1203,7 @@ impl Editor {
                 (KPoint::new(pp.padding_left, pos), KPoint::new(pp.width - pp.padding_right, pos))
             };
             let (a, b) = (t * a, t * b);
-            out.push(Overlay { corners: [a, b, b, a], color: ACCENT, width: 2.0, label: None });
+            out.push(Overlay { corners: [a, b, b, a], color: ACCENT, width: 2.0, label: None, dashed: false });
         }
         let marquee = match &self.drag {
             Some(Drag::Marquee { start, current }) => Some(Rect::from_points(*start, *current)),
@@ -1214,6 +1227,7 @@ impl Editor {
                     let (glyph, color) = match n.kind {
                         NodeKind::Component => ("❖ ", COMPONENT),
                         NodeKind::Instance => ("◇ ", COMPONENT),
+                        NodeKind::ComponentSet => ("◈ ", COMPONENT),
                         _ => ("", TEXT_FRAME_LABEL),
                     };
                     (KPoint::new(n.props.x, n.props.y), format!("{glyph}{}", n.props.name), color)

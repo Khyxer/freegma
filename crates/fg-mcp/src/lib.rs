@@ -230,6 +230,18 @@ impl FreegmaServer {
         self.call(Command::ResetOverrides(p.0), &peer).await
     }
 
+    #[tool(description = "Put sibling components into a COMPONENT_SET as variants. Variant properties come from \
+        component names like \"size=lg, state=hover\".")]
+    async fn combine_as_variants(&self, p: Parameters<CombineAsVariantsParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CombineAsVariants(p.0), &peer).await
+    }
+
+    #[tool(description = "Switch instances to another variant by property values, e.g. {\"state\": \"hover\"}. \
+        Overrides on layers with the same name are kept.")]
+    async fn set_variant(&self, p: Parameters<SetVariantParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetVariant(p.0), &peer).await
+    }
+
     #[tool(description = "Add a page and make it the current page.")]
     async fn create_page(&self, p: Parameters<CreatePageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::CreatePage(p.0), &peer).await

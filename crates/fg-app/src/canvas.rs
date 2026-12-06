@@ -401,6 +401,7 @@ pub struct Overlay {
     pub color: u32,
     pub width: f32,
     pub label: Option<SharedString>,
+    pub dashed: bool,
 }
 
 pub fn paint_overlays(overlays: &[Overlay], camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
@@ -412,6 +413,9 @@ pub fn paint_overlays(overlays: &[Overlay], camera: &Camera, bounds: Bounds<Pixe
         for o in overlays {
             let pts = o.corners.map(to_screen);
             let mut pb = PathBuilder::stroke(px(o.width));
+            if o.dashed {
+                pb = pb.dash_array(&[px(4.), px(3.)]);
+            }
             pb.move_to(pts[0]);
             for p in &pts[1..] {
                 pb.line_to(*p);

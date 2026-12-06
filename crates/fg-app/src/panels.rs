@@ -12,7 +12,12 @@ use serde_json::json;
 fn this_doc_main(this: &Editor, n: &Node) -> (String, usize) {
     let e = this.engine.borrow();
     let doc = e.document();
-    let main = n.props.component_id.and_then(|c| doc.get(c)).map_or("(deleted component)".to_string(), |c| c.props.name.clone());
+    let main = n
+        .props
+        .component_id
+        .and_then(|c| fg_api::variants::set_of(doc, c).or(Some(c)))
+        .and_then(|c| doc.get(c))
+        .map_or("(deleted component)".to_string(), |c| c.props.name.clone());
     let count = doc.descendants(n.id).iter().filter_map(|d| doc.get(*d)).map(|d| d.props.overridden.len()).sum();
     (main, count)
 }
@@ -26,6 +31,7 @@ fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Frame => "#",
         NodeKind::Component => "❖",
         NodeKind::Instance => "◇",
+        NodeKind::ComponentSet => "◈",
         NodeKind::Group => "◫",
         NodeKind::Rectangle => "□",
         NodeKind::Ellipse => "○",
@@ -158,7 +164,7 @@ impl Editor {
                         .h(px(28.))
                         .text_color(rgb(if hidden {
                             TEXT_MUTED
-                        } else if matches!(n.kind, NodeKind::Component | NodeKind::Instance) {
+                        } else if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) {
                             COMPONENT
                         } else {
                             TEXT
@@ -197,8 +203,8 @@ impl Editor {
                                     }))
                                 }),
                         )
-                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance) { COMPONENT } else { TEXT_MUTED })).child(kind_glyph(n.kind)))
-                        .child(div().flex_1().overflow_hidden().child(SharedString::from(n.props.name.clone())))
+                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) { COMPONENT } else { TEXT_MUTED })).child(kind_glyph(n.kind)))
+                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(n.props.name.clone())))
                         .child(
                             div()
                                 .id(SharedString::from(format!("vis-{id}")))
@@ -336,7 +342,71 @@ impl Editor {
     /// Main component / instance info and actions.
     fn component_section(&mut self, n: &Node, cx: &mut Context<Self>) -> gpui::Div {
         let id = n.id;
+        let (variant_of, options, current) = {
+            let e = self.engine.borrow();
+            let doc = e.document();
+            let comp = match n.kind {
+                NodeKind::Instance => n.props.component_id,
+                NodeKind::Component => Some(id),
+                _ => None,
+            };
+            let set = comp.and_then(|c| fg_api::variants::set_of(doc, c));
+            let current = comp.and_then(|c| doc.get(c)).and_then(|c| fg_api::variants::parse(&c.props.name)).unwrap_or_default();
+            let options = set.map(|s| fg_api::variants::options(doc, s)).unwrap_or_default();
+            (set, options, current)
+        };
         match n.kind {
+            NodeKind::Instance if variant_of.is_some() => {
+                let mut s = section().child(header("Variant"));
+                for (key, values) in options {
+                    let mut row = div().flex().flex_wrap().gap(px(2.)).flex_1();
+                    for v in values {
+                        let active = current.get(&key) == Some(&v);
+                        let (k2, v2) = (key.clone(), v.clone());
+                        row = row.child(
+                            toggle(SharedString::from(format!("var-{key}-{v}")), "", active)
+                                .child(v.clone())
+                                .px(px(6.))
+                                .flex_none()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut props = serde_json::Map::new();
+                                    props.insert(k2.clone(), v2.clone().into());
+                                    this.run(json!({"command": "set_variant", "ids": [id.to_string()], "properties": props}), cx);
+                                })),
+                        );
+                    }
+                    s = s.child(div().flex().items_center().gap(px(6.)).child(div().w(px(56.)).text_color(rgb(TEXT_MUTED)).overflow_hidden().child(key)).child(row));
+                }
+                s.child(div().pt(px(6.)).child(self.instance_actions(n, cx)))
+            }
+            NodeKind::ComponentSet => {
+                let opts = {
+                    let e = self.engine.borrow();
+                    fg_api::variants::options(e.document(), id)
+                };
+                let mut s = section().child(header("Component set"));
+                for (k, vals) in opts {
+                    s = s.child(div().flex().justify_between().child(div().text_color(rgb(TEXT_MUTED)).child(k)).child(div().text_color(rgb(TEXT)).child(vals.join(", "))));
+                }
+                s.child(toggle("set-add", "Add variant", false).on_click(cx.listener(move |this, _, _, cx| {
+                    let last = this.engine.borrow().document().get(id).and_then(|s| s.children.last().copied());
+                    if let Some(last) = last {
+                        let w = this.engine.borrow().document().get(last).map_or(0.0, |n| n.props.width);
+                        if let Some(r) = this.run(json!({"command": "duplicate_nodes", "ids": [last.to_string()], "offset_x": w + 20.0}), cx)
+                            && let Some(new) = r["duplicated"][0]["id"].as_str().and_then(|s| s.parse().ok())
+                        {
+                            this.engine.borrow_mut().select(vec![new]);
+                        }
+                    }
+                })))
+            }
+            NodeKind::Component if variant_of.is_some() => {
+                let mut s = section().child(header("Variant"));
+                for (k, v) in current {
+                    s = s.child(div().flex().justify_between().child(div().text_color(rgb(TEXT_MUTED)).child(k)).child(div().text_color(rgb(TEXT)).child(v)));
+                }
+                s.child(div().text_color(rgb(TEXT_MUTED)).child("Rename as \"prop=value, …\" to change"))
+            }
             NodeKind::Component => section()
                 .child(header("Main component").text_color(rgb(COMPONENT)))
                 .child(toggle("comp-instance", "Create instance", false).on_click(cx.listener(move |this, _, _, cx| {
@@ -355,13 +425,19 @@ impl Editor {
                         this.engine.borrow_mut().select(vec![new]);
                     }
                 }))),
-            NodeKind::Instance => {
-                let (main, count) = {
-                    let e = this_doc_main(self, n);
-                    e
-                };
-                let comp = n.props.component_id;
-                section()
+            NodeKind::Instance => section().child(self.instance_actions(n, cx)),
+            _ => div(),
+        }
+    }
+
+    fn instance_actions(&mut self, n: &Node, cx: &mut Context<Self>) -> gpui::Div {
+        let id = n.id;
+        let (main, count) = this_doc_main(self, n);
+        let comp = n.props.component_id;
+        div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
                     .child(header(format!("Instance of {main}")).text_color(rgb(COMPONENT)))
                     .child(div().text_color(rgb(TEXT_MUTED)).child(if count == 0 { "No overrides".to_string() } else { format!("{count} overridden properties") }))
                     .child(
@@ -388,9 +464,6 @@ impl Editor {
                                 this.run(json!({"command": "detach_instance", "ids": [id.to_string()]}), cx);
                             }))),
                     )
-            }
-            _ => div(),
-        }
     }
 
     /// Auto layout settings (frames) and sizing (any layer in or with auto layout).
@@ -569,7 +642,19 @@ impl Editor {
                 }
             }
             many => {
-                panel = panel.child(section().child(header("Selection")).child(div().text_color(rgb(TEXT_MUTED)).child(format!("{} layers", many.len()))));
+                let all_components = many.iter().all(|n| n.kind == NodeKind::Component);
+                let ids: Vec<String> = many.iter().map(|n| n.id.to_string()).collect();
+                let mut s = section().child(header("Selection")).child(div().text_color(rgb(TEXT_MUTED)).child(format!("{} layers", many.len())));
+                if all_components {
+                    s = s.child(toggle("combine-variants", "Combine as variants", false).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(r) = this.run(json!({"command": "combine_as_variants", "ids": ids}), cx)
+                            && let Some(set) = r["id"].as_str().and_then(|s| s.parse().ok())
+                        {
+                            this.engine.borrow_mut().select(vec![set]);
+                        }
+                    })));
+                }
+                panel = panel.child(s);
             }
         }
 

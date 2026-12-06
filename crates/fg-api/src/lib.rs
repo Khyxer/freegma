@@ -8,6 +8,7 @@ mod engine;
 #[cfg(unix)]
 pub mod live;
 pub mod tree;
+pub mod variants;
 
 pub use commands::Command;
 pub use engine::{Activity, Engine, page_background};
@@ -62,6 +63,7 @@ Components (reuse instead of copying)
 - Editing the component updates every instance. Changing a property on a layer inside an instance makes it an override (listed in "overridden"); reset_overrides undoes that.
 - Instances can't gain or lose layers: change the main component, hide a layer with "visible": false, or detach_instance.
 - Swap an instance to another component by updating its "component_id".
+- Variants: name components like "size=lg, state=hover" and combine_as_variants them into a COMPONENT_SET. create_instance accepts the set plus "variant": {"size": "lg"}; set_variant switches existing instances (overrides are kept). get_tree shows variant={...} on instances and options={...} on sets.
 
 Working efficiently
 - Start with get_document, then get_tree (compact text outline; only non-default properties are listed).
@@ -288,6 +290,43 @@ mod tests {
         let doc = e.document();
         let inner = doc.node(card_inst.parse().unwrap()).unwrap().children[0];
         assert_eq!(doc.node(inner).unwrap().props.fills, doc.node("1:2".parse().unwrap()).unwrap().props.fills);
+    }
+
+    #[test]
+    fn variants_switch_and_keep_overrides() {
+        let mut e = Engine::new(Document::new(1));
+        let button = |name: &str, color: &str, x: i32| json!({"type": "COMPONENT", "name": name, "x": x, "width": 100, "height": 40, "fills": [color],
+            "children": [{"type": "TEXT", "name": "Label", "characters": "OK"}]});
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            button("state=default, size=md", "#0D99FF", 0),
+            button("state=hover, size=md", "#0B7FD4", 120),
+            button("state=default, size=lg", "#0D99FF", 240),
+        ]})).unwrap();
+        let set = exec(&mut e, json!({"command": "combine_as_variants", "ids": ["1:2", "1:4", "1:6"], "name": "Button"})).unwrap();
+        assert_eq!(set["options"]["state"], json!(["default", "hover"]));
+        let set_id = set["id"].as_str().unwrap().to_string();
+
+        // Instance of the set → first variant; or pick one directly.
+        let i = exec(&mut e, json!({"command": "create_instance", "component": set_id, "variant": {"size": "lg"}})).unwrap();
+        let inst = i["id"].as_str().unwrap().to_string();
+        assert_eq!(e.document().node(inst.parse().unwrap()).unwrap().props.component_id, Some("1:6".parse().unwrap()));
+
+        // Override the label, then switch variants: the override survives.
+        let label = e.document().node(inst.parse().unwrap()).unwrap().children[0].to_string();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": label, "characters": "Comprar"}]})).unwrap();
+        exec(&mut e, json!({"command": "set_variant", "ids": [inst.clone()], "properties": {"size": "md", "state": "hover"}})).unwrap();
+        let doc = e.document();
+        let n = doc.node(inst.parse().unwrap()).unwrap();
+        assert_eq!(n.props.component_id, Some("1:4".parse().unwrap()));
+        assert_eq!(n.props.fills, doc.node("1:4".parse().unwrap()).unwrap().props.fills);
+        assert_eq!(doc.node(n.children[0]).unwrap().props.characters, "Comprar");
+
+        // Closest match when an exact combination doesn't exist (hover+lg).
+        exec(&mut e, json!({"command": "set_variant", "ids": [inst.clone()], "properties": {"size": "lg"}})).unwrap();
+        assert_eq!(e.document().node(inst.parse().unwrap()).unwrap().props.component_id, Some("1:6".parse().unwrap()));
+
+        let err = exec(&mut e, json!({"command": "set_variant", "ids": [inst], "properties": {"size": "xl"}})).unwrap_err().to_string();
+        assert!(err.contains("available: md, lg") || err.contains("available: lg, md"), "{err}");
     }
 
     #[test]

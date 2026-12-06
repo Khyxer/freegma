@@ -268,11 +268,15 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
         return Err(ApiError::Invalid(format!("{} nodes can't have children; use a FRAME or GROUP", spec.kind)));
     }
     guard_structure(tx.doc, parent, "add layers to")?;
+    if tx.doc.get(parent).is_some_and(|p| p.kind == NodeKind::ComponentSet) && spec.kind != NodeKind::Component {
+        return Err(ApiError::Invalid("a COMPONENT_SET can only contain COMPONENTs (its variants)".into()));
+    }
     if spec.kind == NodeKind::Instance && spec.children.is_empty() {
         // {"type": "INSTANCE", "component_id": "1:2", ...overrides}
         let Some(Some(comp)) = spec.props.component_id else {
             return Err(ApiError::Invalid("an INSTANCE needs \"component_id\" (or use create_instance)".into()));
         };
+        let comp = resolve_variant(tx.doc, comp, None)?;
         let id = instantiate(tx, comp, parent, index)?;
         let mut patch = spec.props.clone();
         patch.component_id = None;
@@ -462,6 +466,42 @@ fn copy_mirrored(tx: &mut Tx, src: NodeId, parent: NodeId, index: usize) -> Resu
     Ok(id)
 }
 
+/// For a component set (or a variant), the variant to instantiate.
+fn resolve_variant(doc: &Document, id: NodeId, wanted: Option<&crate::variants::VariantProps>) -> Result<NodeId, ApiError> {
+    use crate::variants;
+    let n = doc.node(id)?;
+    let set = match n.kind {
+        NodeKind::ComponentSet => id,
+        NodeKind::Component => match (variants::set_of(doc, id), wanted) {
+            (Some(set), Some(_)) => set,
+            _ => return Ok(id),
+        },
+        _ => return Ok(id),
+    };
+    let all = variants::variants(doc, set);
+    let Some((first, _)) = all.first() else {
+        return Err(ApiError::Invalid(format!("component set {set} has no variants")));
+    };
+    match wanted {
+        None => Ok(*first),
+        Some(w) => {
+            let opts = variants::options(doc, set);
+            for (k, v) in w {
+                match opts.get(k) {
+                    None => return Err(ApiError::Invalid(format!("unknown variant property '{k}'; available: {}", opts.keys().cloned().collect::<Vec<_>>().join(", ")))),
+                    Some(vals) if !vals.contains(v) => return Err(ApiError::Invalid(format!("'{k}' has no value '{v}'; available: {}", vals.join(", ")))),
+                    _ => {}
+                }
+            }
+            let base = all.first().map(|(_, p)| p.clone()).unwrap_or_default();
+            let mut merged = base;
+            merged.extend(w.clone());
+            let changed: Vec<String> = w.keys().cloned().collect();
+            variants::find(doc, set, &merged, &changed).ok_or_else(|| ApiError::Invalid("no matching variant".into()))
+        }
+    }
+}
+
 /// Creates an instance of `comp` under `parent`.
 fn instantiate(tx: &mut Tx, comp: NodeId, parent: NodeId, index: usize) -> Result<NodeId, ApiError> {
     let c = tx.doc.node(comp)?.clone();
@@ -520,6 +560,18 @@ fn sync_props(tx: &mut Tx, target: NodeId, src: NodeId, root: bool) -> Result<()
             patch.insert(k, v);
         }
     }
+    // Instances of variants are named after their set (like Figma).
+    if root
+        && !t.props.overridden.iter().any(|k| k == "name")
+        && let Some(set) = crate::variants::set_of(tx.doc, src)
+    {
+        let set_name = tx.doc.node(set)?.props.name.clone();
+        if t.props.name != set_name {
+            patch.insert("name".into(), set_name.into());
+        } else {
+            patch.remove("name");
+        }
+    }
     if !patch.is_empty() {
         let patch: PropsPatch = serde_json::from_value(Value::Object(patch)).expect("valid patch");
         let inv = tx.doc.apply(&Op::Set { id: target, patch: Box::new(patch) })?;
@@ -538,16 +590,32 @@ fn sync_children(tx: &mut Tx, target: NodeId, src: NodeId) -> Result<(), ApiErro
     let s_children = tx.doc.node(src)?.children.clone();
     let t_children = tx.doc.node(target)?.children.clone();
     let mut map: HashMap<NodeId, NodeId> = HashMap::new();
+    let mut unmatched: Vec<NodeId> = vec![];
     for c in &t_children {
         match tx.doc.node(*c)?.props.component_source {
             Some(s) if s_children.contains(&s) && !map.contains_key(&s) => {
                 map.insert(s, *c);
             }
-            _ => {
-                let inv = tx.doc.apply(&Op::Remove { id: *c })?;
-                tx.revert.push(inv);
-            }
+            _ => unmatched.push(*c),
         }
+    }
+    // After a swap (e.g. another variant), reuse layers with the same name
+    // and type so their overrides survive, like Figma.
+    for s in &s_children {
+        if map.contains_key(s) {
+            continue;
+        }
+        let sn = tx.doc.node(*s)?.clone();
+        if let Some(pos) = unmatched.iter().position(|c| tx.doc.get(*c).is_some_and(|n| n.props.name == sn.props.name && n.kind == sn.kind)) {
+            let c = unmatched.remove(pos);
+            let inv = tx.doc.apply(&Op::Set { id: c, patch: Box::new(PropsPatch { component_source: Some(Some(*s)), ..Default::default() }) })?;
+            tx.revert.push(inv);
+            map.insert(*s, c);
+        }
+    }
+    for c in unmatched {
+        let inv = tx.doc.apply(&Op::Remove { id: c })?;
+        tx.revert.push(inv);
     }
     for (i, s) in s_children.iter().enumerate() {
         match map.get(s).copied() {
@@ -1128,6 +1196,7 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 None => *tx.current_page,
             };
             guard_structure(tx.doc, parent, "add layers to")?;
+            let comp = resolve_variant(tx.doc, comp, p.variant.as_ref())?;
             let id = instantiate(tx, comp, parent, p.index.unwrap_or(usize::MAX))?;
             if p.x.is_some() || p.y.is_some() {
                 tx.apply(Op::Set { id, patch: Box::new(PropsPatch { x: p.x, y: p.y, ..Default::default() }) })?;
@@ -1169,6 +1238,81 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 out.push(id.to_string());
             }
             json!({"detached": out})
+        }
+        Command::CombineAsVariants(p) => {
+            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            if ids.is_empty() {
+                return Err(ApiError::Invalid("nothing to combine".into()));
+            }
+            for id in &ids {
+                if tx.doc.node(*id)?.kind != NodeKind::Component {
+                    return Err(ApiError::Invalid(format!("{id} is not a COMPONENT; create_component first")));
+                }
+            }
+            // Name variants that don't follow "prop=value" yet.
+            let mut used = std::collections::HashSet::new();
+            for (i, id) in ids.iter().enumerate() {
+                let name = tx.doc.node(*id)?.props.name.clone();
+                let props = crate::variants::parse(&name);
+                let mut new_name = match props {
+                    Some(p) => crate::variants::format(&p),
+                    None => format!("variant={}", if name.trim().is_empty() { format!("Variant {}", i + 1) } else { name.clone() }),
+                };
+                while !used.insert(new_name.clone()) {
+                    new_name = format!("variant=Variant {}", i + 1);
+                }
+                if new_name != name {
+                    tx.apply(Op::Set { id: *id, patch: Box::new(PropsPatch { name: Some(new_name), ..Default::default() }) })?;
+                }
+            }
+            let r = run(tx, Command::GroupNodes(GroupNodesParams { ids: p.ids.clone(), kind: Some(GroupKind::Frame), name: None }))?;
+            let set: NodeId = r["id"].as_str().and_then(|s| s.parse().ok()).expect("group id");
+            tx.apply(Op::SetKind { id: set, kind: NodeKind::ComponentSet })?;
+            // Some breathing room around the variants.
+            let sp = tx.doc.node(set)?.props.clone();
+            let pad = 20.0;
+            tx.apply(Op::Set { id: set, patch: Box::new(PropsPatch {
+                x: Some(sp.x - pad), y: Some(sp.y - pad), width: Some(sp.width + 2.0 * pad), height: Some(sp.height + 2.0 * pad),
+                name: Some(p.name.unwrap_or_else(|| tx.doc.get(ids[0]).map(|_| "Component set".to_string()).unwrap_or_default())),
+                fills: Some(vec![]),
+                ..Default::default()
+            }) })?;
+            for c in tx.doc.node(set)?.children.clone() {
+                let cp = tx.doc.node(c)?.props.clone();
+                tx.apply(Op::Set { id: c, patch: Box::new(PropsPatch { x: Some(cp.x + pad), y: Some(cp.y + pad), ..Default::default() }) })?;
+            }
+            *tx.selection = vec![set];
+            json!({"id": set.to_string(), "options": crate::variants::options(tx.doc, set)})
+        }
+        Command::SetVariant(p) => {
+            let mut out = vec![];
+            for r in &p.ids {
+                let id = tx.resolve(r)?;
+                let n = tx.doc.node(id)?;
+                if n.kind != NodeKind::Instance {
+                    return Err(ApiError::Invalid(format!("{id} is not an instance")));
+                }
+                let comp = n.props.component_id.ok_or_else(|| ApiError::Invalid(format!("{id} has no component")))?;
+                let set = crate::variants::set_of(tx.doc, comp).ok_or_else(|| ApiError::Invalid(format!("{id}'s component {comp} is not a variant (not inside a COMPONENT_SET)")))?;
+                let opts = crate::variants::options(tx.doc, set);
+                for (k, v) in &p.properties {
+                    match opts.get(k) {
+                        None => return Err(ApiError::Invalid(format!("unknown variant property '{k}'; available: {}", opts.keys().cloned().collect::<Vec<_>>().join(", ")))),
+                        Some(vals) if !vals.contains(v) => return Err(ApiError::Invalid(format!("'{k}' has no value '{v}'; available: {}", vals.join(", ")))),
+                        _ => {}
+                    }
+                }
+                let mut wanted = crate::variants::parse(&tx.doc.node(comp)?.props.name).unwrap_or_default();
+                wanted.extend(p.properties.clone());
+                let changed: Vec<String> = p.properties.keys().cloned().collect();
+                let target = crate::variants::find(tx.doc, set, &wanted, &changed)
+                    .ok_or_else(|| ApiError::Invalid(format!("no variant has {}", crate::variants::format(&p.properties))))?;
+                if target != comp {
+                    tx.apply(Op::Set { id, patch: Box::new(PropsPatch { component_id: Some(Some(target)), ..Default::default() }) })?;
+                }
+                out.push(json!({"id": id.to_string(), "component_id": target.to_string(), "variant": tx.doc.node(target)?.props.name}));
+            }
+            json!({"updated": out})
         }
         Command::ResetOverrides(p) => {
             let mut n = 0;

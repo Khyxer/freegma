@@ -97,6 +97,8 @@ pub enum NodeKind {
     Group,
     /// Main component: a frame whose content is mirrored by its instances.
     Component,
+    /// Set of variant components (children are COMPONENTs named like "size=lg, state=hover").
+    ComponentSet,
     /// Copy of a component that stays in sync with it (except overridden properties).
     Instance,
     Rectangle,
@@ -111,7 +113,7 @@ impl NodeKind {
 
     /// Frames, components and instances: boxes with visuals, clipping and auto layout.
     pub fn is_frame_like(self) -> bool {
-        matches!(self, NodeKind::Frame | NodeKind::Component | NodeKind::Instance)
+        matches!(self, NodeKind::Frame | NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -122,6 +124,7 @@ impl NodeKind {
             NodeKind::Group => "GROUP",
             NodeKind::Component => "COMPONENT",
             NodeKind::Instance => "INSTANCE",
+            NodeKind::ComponentSet => "COMPONENT_SET",
             NodeKind::Rectangle => "RECTANGLE",
             NodeKind::Ellipse => "ELLIPSE",
             NodeKind::Text => "TEXT",
@@ -145,6 +148,9 @@ impl NodeKind {
                 p.name = "Component".into();
                 p.fills = vec![Paint::solid(Color::WHITE)];
                 p.clips_content = true;
+            }
+            NodeKind::ComponentSet => {
+                p.name = "Component set".into();
             }
             NodeKind::Instance => {
                 p.name = "Instance".into();

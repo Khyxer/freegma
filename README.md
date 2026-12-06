@@ -46,7 +46,7 @@ claude mcp add freegma -- /path/to/target/release/fg mcp --live
 Tools: `get_document`, `get_tree`, `get_nodes`, `find_nodes`, `create_nodes` (nested trees,
 `$refs`), `update_nodes`, `delete_nodes`, `move_nodes`, `create_page`, `set_current_page`,
 `duplicate_nodes`, `group_nodes`, `ungroup_nodes`, `create_component`, `create_instance`,
-`detach_instance`, `reset_overrides`, `get_selection`, `set_selection`, `batch` (atomic), `undo`/`redo` (per author), `render` (PNG).
+`detach_instance`, `reset_overrides`, `combine_as_variants`, `set_variant`, `get_selection`, `set_selection`, `batch` (atomic), `undo`/`redo` (per author), `render` (PNG).
 
 ## Scripting without MCP
 
