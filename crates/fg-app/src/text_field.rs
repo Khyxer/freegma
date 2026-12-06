@@ -43,6 +43,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub enum TextFieldEvent {
+    /// Content changed while typing.
+    Changed(String),
     Commit(String),
     Cancel,
 }
@@ -50,6 +52,7 @@ pub enum TextFieldEvent {
 pub struct TextField {
     focus_handle: FocusHandle,
     content: SharedString,
+    placeholder: SharedString,
     /// Value when the field gained focus (to detect changes and revert).
     original: SharedString,
     selected_range: Range<usize>,
@@ -78,6 +81,7 @@ impl TextField {
         Self {
             focus_handle,
             content: SharedString::default(),
+            placeholder: SharedString::default(),
             original: SharedString::default(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -88,6 +92,10 @@ impl TextField {
             was_focused: false,
             _blur: Some(blur),
         }
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
     }
 
     /// Sets the displayed value unless the user is editing it.
@@ -331,6 +339,7 @@ impl EntityInputHandler for TextField {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
+        cx.emit(TextFieldEvent::Changed(self.content.to_string()));
         cx.notify();
     }
 
@@ -425,14 +434,15 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
-        let content = input.content.clone();
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let showing_placeholder = input.content.is_empty() && !input.placeholder.is_empty();
+        let content = if showing_placeholder { input.placeholder.clone() } else { input.content.clone() };
         let run = TextRun {
             len: content.len(),
             font: style.font(),
-            color: style.color,
+            color: if showing_placeholder { rgb(TEXT_MUTED).into() } else { style.color },
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -456,7 +466,7 @@ impl Element for TextElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window.text_system().shape_line(content, font_size, &runs, None);
         let (selection, cursor) = if selected_range.is_empty() {
-            let x = line.x_for_index(cursor);
+            let x = if showing_placeholder { px(0.) } else { line.x_for_index(cursor) };
             (None, Some(fill(Bounds::new(point(bounds.left() + x, bounds.top()), size(px(1.), bounds.size.height)), rgb(TEXT))))
         } else {
             (

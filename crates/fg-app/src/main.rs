@@ -10,6 +10,7 @@
 //! Keys: Ctrl+Z / Ctrl+Shift+Z undo/redo · Delete · Enter edit/enter group · Esc parent ·
 //! Ctrl+S save · Shift+1 fit · Shift+0 100% · Ctrl+/- zoom.
 
+mod assets;
 mod canvas;
 mod editor;
 mod live;

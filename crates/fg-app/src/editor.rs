@@ -71,6 +71,10 @@ pub struct Editor {
     /// Whether the current page had no layers at the last render (first
     /// content, e.g. from an agent, gets framed automatically).
     page_was_empty: bool,
+    /// Left panel tab and assets state.
+    pub(crate) assets_tab_open: bool,
+    pub(crate) asset_query: String,
+    pub(crate) asset_thumbs: HashMap<NodeId, (std::sync::Arc<gpui::RenderImage>, u64)>,
     /// Layers panel: collapsed containers and cached flattened rows.
     pub(crate) collapsed: std::collections::HashSet<NodeId>,
     pub(crate) collapse_gen: u64,
@@ -134,6 +138,10 @@ impl Editor {
             guides: vec![],
             next_wake: None,
             page_was_empty: false,
+            // FG_LEFT_TAB=assets opens the assets tab at startup (handy for demos/tests).
+            assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
+            asset_query: String::new(),
+            asset_thumbs: HashMap::new(),
             collapsed: Default::default(),
             collapse_gen: 0,
             layer_rows: Rc::new(vec![]),
@@ -287,6 +295,10 @@ impl Editor {
         }
         let page = doc.node(engine.current_page()).ok()?;
         page.children.iter().rev().find_map(|c| hit(doc, *c, p, deep))
+    }
+
+    pub(crate) fn frame_at_point(&self, p: KPoint) -> NodeId {
+        self.frame_at(p)
     }
 
     /// Deepest frame containing `p` (new shapes go inside it), or the page.
@@ -545,6 +557,8 @@ impl Editor {
                 self.run_merged(json!({"command": "update_nodes", "updates": updates}), Some("nudge"), cx);
             }
             "a" if m.shift && !ctrl && !sel.is_empty() => self.add_auto_layout(cx),
+            "1" if m.alt => self.assets_tab_open = false,
+            "2" if m.alt => self.assets_tab_open = true,
             "1" if m.shift => self.fit(),
             "2" if m.shift => {
                 self.fit();
@@ -1323,8 +1337,18 @@ impl Editor {
                 let f = cx.new(|cx| TextField::new(window, cx));
                 let k = key.to_string();
                 self.field_subs.push(cx.subscribe_in(&f, window, move |this, _, ev: &TextFieldEvent, window, cx| {
-                    if let TextFieldEvent::Commit(v) = ev {
-                        this.apply_field(&k, v.trim(), cx);
+                    match ev {
+                        TextFieldEvent::Changed(v) if k == "asset_search" => {
+                            this.asset_query = v.clone();
+                            cx.notify();
+                            return;
+                        }
+                        TextFieldEvent::Changed(_) => return,
+                        TextFieldEvent::Commit(v) if k == "asset_search" => {
+                            this.asset_query = v.clone();
+                        }
+                        TextFieldEvent::Commit(v) => this.apply_field(&k, v.trim(), cx),
+                        TextFieldEvent::Cancel => {}
                     }
                     window.focus(&this.focus, cx);
                 }));
@@ -1481,7 +1505,7 @@ impl Render for Editor {
         window.set_window_title(&format!("{} — Freegma", self.title()));
         let status = self.status.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
         let text_keys = self.text_edit_keys(window, cx);
-        let layers = self.layers_panel(cx);
+        let layers = self.layers_panel(window, cx);
         let props = self.properties_panel(window, cx);
         let toolbar = self.toolbar(cx);
         let presence = self.presence_bar(cx);
@@ -1519,6 +1543,10 @@ impl Render for Editor {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_drop(cx.listener(|this, drag: &crate::assets::AssetDrag, window, cx| {
+                        let at = window.mouse_position();
+                        this.drop_asset(drag, at, cx);
+                    }))
                     .child(self.canvas_element(cx))
                     .children(text_keys)
                     .child(toolbar)

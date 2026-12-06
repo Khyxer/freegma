@@ -223,7 +223,7 @@ impl Editor {
             .collect()
     }
 
-    pub(crate) fn layers_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn layers_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.refresh_layer_rows();
         let engine = self.engine.borrow();
         let doc = engine.document();
@@ -252,6 +252,25 @@ impl Editor {
         });
         let count = self.layer_rows.len();
 
+        let body: AnyElement = if self.assets_tab_open {
+            self.assets_tab(window, cx)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(section_title("Pages"))
+                .child(div().flex().flex_col().pb(px(8.)).border_b_1().border_color(rgb(BORDER)).children(page_rows))
+                .child(section_title("Layers"))
+                .child(
+                    uniform_list("layers", count, cx.processor(|this, range, _, cx| this.render_layer_rows(range, cx)))
+                        .w_full()
+                        .flex_1()
+                        .min_h_0(),
+                )
+                .into_any_element()
+        };
         div()
             .w(px(240.))
             .h_full()
@@ -270,15 +289,36 @@ impl Editor {
                     .text_size(px(13.))
                     .child(self.title()),
             )
-            .child(section_title("Pages"))
-            .child(div().flex().flex_col().pb(px(8.)).border_b_1().border_color(rgb(BORDER)).children(page_rows))
-            .child(section_title("Layers"))
-            .child(
-                uniform_list("layers", count, cx.processor(|this, range, _, cx| this.render_layer_rows(range, cx)))
-                    .w_full()
-                    .flex_1()
-                    .min_h_0(),
-            )
+            .child({
+                let tab = |id: &'static str, label: &'static str, active: bool| {
+                    div()
+                        .id(id)
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(4.))
+                        .text_color(rgb(if active { TEXT } else { TEXT_MUTED }))
+                        .when(active, |d| d.bg(rgb(BG_HOVER)).font_weight(gpui::FontWeight::SEMIBOLD))
+                        .hover(|s| s.text_color(rgb(TEXT)))
+                        .child(label)
+                };
+                let assets = self.assets_tab_open;
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(tab("tab-layers", "Layers", !assets).on_click(cx.listener(|this, _, _, cx| {
+                        this.assets_tab_open = false;
+                        cx.notify();
+                    })))
+                    .child(tab("tab-assets", "Assets", assets).on_click(cx.listener(|this, _, _, cx| {
+                        this.assets_tab_open = true;
+                        cx.notify();
+                    })))
+            })
+            .child(body)
             .into_any_element()
     }
 

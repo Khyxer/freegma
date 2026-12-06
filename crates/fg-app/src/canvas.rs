@@ -238,7 +238,7 @@ fn zoom_level(zoom: f64) -> f64 {
 }
 
 /// Converts Vello's premultiplied RGBA into the BGRA image GPUI expects.
-fn to_render_image(r: &CpuRenderer) -> Arc<RenderImage> {
+pub fn to_render_image(r: &CpuRenderer) -> Arc<RenderImage> {
     let mut buf = r.pixels().to_vec();
     for p in buf.chunks_exact_mut(4) {
         p.swap(0, 2);
