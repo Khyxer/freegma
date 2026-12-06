@@ -1,0 +1,177 @@
+//! Freegma command API: the single way to read and change a document.
+//!
+//! The desktop UI, the live socket used by agents and the headless MCP server
+//! all go through [`Engine::execute`], so agents can do everything a user can.
+
+pub mod commands;
+mod engine;
+#[cfg(unix)]
+pub mod live;
+pub mod tree;
+
+pub use commands::Command;
+pub use engine::{Activity, Engine, page_background};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error(transparent)]
+    Document(#[from] fg_model::DocumentError),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("unknown ref '${0}': refs must be defined earlier in the same request")]
+    UnknownRef(String),
+    #[error("render failed: {0}")]
+    Render(String),
+}
+
+/// Result of a command.
+#[derive(Debug, Clone)]
+pub enum Response {
+    Json(serde_json::Value),
+    Image { png: Vec<u8>, width: u32, height: u32 },
+}
+
+impl Response {
+    pub fn json(&self) -> Option<&serde_json::Value> {
+        match self {
+            Response::Json(v) => Some(v),
+            Response::Image { .. } => None,
+        }
+    }
+}
+
+/// Orientation for agents, served as MCP server instructions.
+pub const AGENT_GUIDE: &str = r##"Freegma is a vector design tool (like Figma). You edit a document made of pages and layers.
+
+Model
+- Tree: PAGE > layers. FRAME and GROUP can contain children; RECTANGLE, ELLIPSE and TEXT can't.
+- Ids look like "1:23". Children order is bottom to top (last child is drawn on top).
+- x/y are relative to the parent, in pixels; y grows downward. rotation is in degrees, clockwise.
+- Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
+- Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
+
+Working efficiently
+- Start with get_document, then get_tree (compact text outline; only non-default properties are listed).
+- Build whole structures in one create_nodes call using nested "children". Give nodes a "ref" and refer to them as "$ref" later in the same request.
+- Use batch to combine several commands into one atomic, undoable step.
+- duplicate_nodes copies layers (e.g. repeat a card), group_nodes/ungroup_nodes organize them. GROUPs always resize to fit their children.
+- After changing something visual, call render on the frame you edited to check the result.
+- Errors are descriptive and nothing is applied when a request fails; fix the request and retry.
+"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fg_model::Document;
+    use serde_json::json;
+
+    fn exec(e: &mut Engine, v: serde_json::Value) -> Result<serde_json::Value, ApiError> {
+        let cmd: Command = serde_json::from_value(v).unwrap();
+        e.execute(cmd, "agent").map(|r| r.json().cloned().unwrap_or_default())
+    }
+
+    #[test]
+    fn create_tree_with_refs_and_undo() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "batch", "label": "Card", "commands": [
+            {"command": "create_nodes", "nodes": [{"type": "FRAME", "ref": "card", "name": "Card", "width": 320, "height": 200,
+                "children": [{"type": "TEXT", "ref": "title", "characters": "Hello", "font_size": 20}]}]},
+            {"command": "update_nodes", "updates": [{"id": "$title", "x": 16, "y": 16}]},
+        ]}))
+        .unwrap();
+        assert_eq!(r["results"][1]["updated"], 1);
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        let tree = tree.as_str().unwrap();
+        assert!(tree.contains("FRAME 1:2 \"Card\" 0,0 320x200"), "{tree}");
+        assert!(tree.contains("TEXT 1:3 \"Text\" 16,16"), "{tree}");
+
+        // A different author's undo doesn't touch the agent's change.
+        let r = e.execute(Command::Undo(Default::default()), "user").unwrap();
+        assert_eq!(r.json().unwrap()["done"], false);
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(e.document().len(), 2);
+        exec(&mut e, json!({"command": "redo"})).unwrap();
+        assert_eq!(e.document().len(), 4);
+    }
+
+    #[test]
+    fn failed_request_changes_nothing() {
+        let mut e = Engine::new(Document::new(1));
+        let before = e.document().to_json();
+        let err = exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "FRAME"}, {"type": "RECTANGLE", "children": [{"type": "TEXT"}]}
+        ]}))
+        .unwrap_err();
+        assert!(err.to_string().contains("can't have children"));
+        assert_eq!(e.document().to_json(), before);
+        let err = exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "$nope", "x": 1}]})).unwrap_err();
+        assert!(err.to_string().contains("unknown ref"));
+    }
+
+    #[test]
+    fn group_duplicate_ungroup() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "x": 100, "y": 50, "width": 20, "height": 20},
+            {"type": "ELLIPSE", "x": 140, "y": 90, "width": 10, "height": 10}
+        ]})).unwrap();
+        let g = exec(&mut e, json!({"command": "group_nodes", "ids": ["1:2", "1:3"]})).unwrap();
+        let gid = g["id"].as_str().unwrap().to_string();
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        let tree = tree.as_str().unwrap();
+        assert!(tree.contains(&format!("GROUP {gid} \"Group\" 100,50 50x50")), "{tree}");
+        assert!(tree.contains("RECTANGLE 1:2 \"Rectangle\" 0,0") && tree.contains("ELLIPSE 1:3 \"Ellipse\" 40,40"), "{tree}");
+
+        // Moving a child refits the group without moving anything on screen.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:3", "x": 60}]})).unwrap();
+        let b = e.document().page_bounds("1:3".parse().unwrap()).unwrap();
+        assert_eq!((b.x0, b.y0), (160.0, 90.0));
+        let gb = e.document().page_bounds(gid.parse().unwrap()).unwrap();
+        assert_eq!((gb.x0, gb.width()), (100.0, 70.0));
+
+        let d = exec(&mut e, json!({"command": "duplicate_nodes", "ids": [gid], "offset_x": 200})).unwrap();
+        let copy = d["duplicated"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(e.document().page_bounds(copy.parse().unwrap()).unwrap().x0, 300.0);
+        assert_eq!(e.document().node(copy.parse().unwrap()).unwrap().children.len(), 2);
+
+        exec(&mut e, json!({"command": "ungroup_nodes", "ids": [gid]})).unwrap();
+        assert!(e.document().get(gid.parse().unwrap()).is_none());
+        assert_eq!(e.document().page_bounds("1:3".parse().unwrap()).unwrap().x0, 160.0);
+
+        // Deleting every child of a group removes the group.
+        let kids: Vec<String> = e.document().node(copy.parse().unwrap()).unwrap().children.iter().map(|c| c.to_string()).collect();
+        exec(&mut e, json!({"command": "delete_nodes", "ids": kids})).unwrap();
+        assert!(e.document().get(copy.parse().unwrap()).is_none());
+    }
+
+    #[test]
+    fn node_spec_roundtrips_through_create() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "name": "Card", "x": 10, "width": 200, "height": 120,
+            "corner_radius": 8, "children": [{"type": "TEXT", "characters": "Hola", "font_weight": 700}]}]})).unwrap();
+        let spec = tree::node_spec(e.document(), "1:2".parse().unwrap()).unwrap();
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [spec]})).unwrap();
+        let a = tree::tree_json(e.document(), "1:2".parse().unwrap(), None);
+        let b = tree::tree_json(e.document(), "1:4".parse().unwrap(), None);
+        let strip = |mut v: serde_json::Value| {
+            v.as_object_mut().unwrap().remove("id");
+            v["children"][0].as_object_mut().unwrap().remove("id");
+            v
+        };
+        assert_eq!(strip(a), strip(b));
+    }
+
+    #[test]
+    fn render_returns_png() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "width": 200, "height": 100, "fills": ["#0D99FF"]}]})).unwrap();
+        let r = e.execute(serde_json::from_value(json!({"command": "render", "id": "1:2"})).unwrap(), "agent").unwrap();
+        match r {
+            Response::Image { png, width, height } => {
+                assert_eq!((width, height), (200, 100));
+                assert_eq!(&png[1..4], b"PNG");
+            }
+            _ => panic!("expected image"),
+        }
+    }
+}

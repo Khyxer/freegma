@@ -1,0 +1,269 @@
+//! MCP server for Freegma. Every tool maps to one command of `fg-api`, run
+//! against one of two backends:
+//! - **live**: a running Freegma app (changes appear on the user's canvas);
+//! - **headless**: a document file on disk (no app or GPU needed).
+
+use base64::Engine as _;
+use fg_api::commands::*;
+use fg_api::{Command, Engine, Response};
+use fg_model::Document;
+use rmcp::handler::server::{tool::ToolRouter, wrapper::Parameters};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::{ErrorData, Peer, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Where commands are executed.
+pub trait Backend: Send + Sync + 'static {
+    fn execute(&self, cmd: Command, author: &str) -> Result<Response, String>;
+    fn describe(&self) -> String;
+}
+
+/// Operates on a document file; saves after every change.
+pub struct Headless {
+    engine: Mutex<Engine>,
+    path: PathBuf,
+}
+
+impl Headless {
+    /// Opens `path`, or creates an empty document there if it doesn't exist.
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        // Single-writer for now: every session uses client 1, continuing the
+        // file's id sequence. Multiplayer will hand out distinct client ids.
+        let client = 1;
+        let doc = if path.exists() {
+            Document::from_json(&std::fs::read_to_string(path)?, client)?
+        } else {
+            Document::new(client)
+        };
+        let me = Self { engine: Mutex::new(Engine::new(doc)), path: path.to_path_buf() };
+        if !path.exists() {
+            me.save(&me.engine.lock().expect("not poisoned"))?;
+        }
+        Ok(me)
+    }
+
+    fn save(&self, engine: &Engine) -> std::io::Result<()> {
+        let tmp = self.path.with_extension("fgm.tmp");
+        std::fs::write(&tmp, engine.document().to_json())?;
+        std::fs::rename(tmp, &self.path)
+    }
+}
+
+impl Backend for Headless {
+    fn execute(&self, cmd: Command, author: &str) -> Result<Response, String> {
+        let mut engine = self.engine.lock().map_err(|_| "engine poisoned".to_string())?;
+        let before = engine.document().version();
+        let r = engine.execute(cmd, author).map_err(|e| e.to_string())?;
+        if engine.document().version() != before {
+            self.save(&engine).map_err(|e| format!("changes applied but saving failed: {e}"))?;
+        }
+        Ok(r)
+    }
+
+    fn describe(&self) -> String {
+        format!("headless, editing file {}", self.path.display())
+    }
+}
+
+/// Forwards commands to a running Freegma app over its local socket.
+#[cfg(unix)]
+pub struct Live {
+    client: Mutex<Option<fg_api::live::LiveClient>>,
+}
+
+#[cfg(unix)]
+impl Live {
+    pub fn new() -> Self {
+        Self { client: Mutex::new(fg_api::live::LiveClient::connect().ok()) }
+    }
+}
+
+#[cfg(unix)]
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(unix)]
+impl Backend for Live {
+    fn execute(&self, cmd: Command, author: &str) -> Result<Response, String> {
+        let mut slot = self.client.lock().map_err(|_| "connection poisoned".to_string())?;
+        // Reconnect once if the app was restarted.
+        for attempt in 0..2 {
+            if slot.is_none() {
+                *slot = fg_api::live::LiveClient::connect().ok();
+            }
+            let Some(client) = slot.as_mut() else { break };
+            match client.execute(cmd.clone(), author) {
+                Ok(r) => return r,
+                Err(_) if attempt == 0 => *slot = None,
+                Err(e) => return Err(format!("lost connection to Freegma: {e}")),
+            }
+        }
+        Err(format!(
+            "Freegma is not running (no socket at {}). Ask the user to open the Freegma app, \
+             or use a headless server (`fg mcp --file design.fgm`).",
+            fg_api::live::socket_path().display()
+        ))
+    }
+
+    fn describe(&self) -> String {
+        "live, connected to the running Freegma app".into()
+    }
+}
+
+#[derive(Clone)]
+pub struct FreegmaServer {
+    backend: Arc<dyn Backend>,
+    #[allow(dead_code, reason = "used by the tool_handler macro")]
+    tool_router: ToolRouter<Self>,
+}
+
+fn author(peer: &Peer<RoleServer>) -> String {
+    let name = peer.peer_info().map(|i| i.client_info.name.clone()).unwrap_or_default();
+    if name.is_empty() { "agent".into() } else { format!("agent:{name}") }
+}
+
+impl FreegmaServer {
+    pub fn new(backend: Arc<dyn Backend>) -> Self {
+        Self { backend, tool_router: Self::tool_router() }
+    }
+
+    async fn call(&self, cmd: Command, peer: &Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        let backend = self.backend.clone();
+        let author = author(peer);
+        let r = tokio::task::spawn_blocking(move || backend.execute(cmd, &author))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(match r {
+            Ok(Response::Json(serde_json::Value::String(s))) => CallToolResult::success(vec![ContentBlock::text(s)]),
+            Ok(Response::Json(v)) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]),
+            Ok(Response::Image { png, width, height }) => CallToolResult::success(vec![
+                ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(png), "image/png"),
+                ContentBlock::text(format!("{width}x{height} px")),
+            ]),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
+        })
+    }
+}
+
+#[tool_router]
+impl FreegmaServer {
+    #[tool(description = "Pages, current page, selection and document stats. Call this first.")]
+    async fn get_document(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GetDocument(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Layer tree of a page or node. The default text format is a compact outline: \
+        `TYPE id \"name\" x,y WxH key=value...` with only non-default properties, top-most layer first.")]
+    async fn get_tree(&self, p: Parameters<GetTreeParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GetTree(p.0), &peer).await
+    }
+
+    #[tool(description = "Every property of the given nodes, plus children ids and absolute bounds.")]
+    async fn get_nodes(&self, p: Parameters<GetNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GetNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Search layers by name, type or text content.")]
+    async fn find_nodes(&self, p: Parameters<FindNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::FindNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Create layers. Pass whole structures at once with nested `children` \
+        (FRAME/GROUP only); give nodes a `ref` to target them as \"$ref\" later in the same request. \
+        Returns the created ids.")]
+    async fn create_nodes(&self, p: Parameters<CreateNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CreateNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Change properties of existing layers: [{\"id\": \"1:2\", \"x\": 10, \"fills\": [\"#FF0000\"]}].")]
+    async fn update_nodes(&self, p: Parameters<UpdateNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::UpdateNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Delete layers and everything inside them.")]
+    async fn delete_nodes(&self, p: Parameters<DeleteNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::DeleteNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Move layers into another parent and/or reorder them. x/y stay relative to the new parent.")]
+    async fn move_nodes(&self, p: Parameters<MoveNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::MoveNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Duplicate layers (with children). Copies go right above each original, moved by offset_x/offset_y.")]
+    async fn duplicate_nodes(&self, p: Parameters<DuplicateNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::DuplicateNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Wrap sibling layers in a GROUP (hugs its children) or a FRAME. Positions on screen don't change.")]
+    async fn group_nodes(&self, p: Parameters<GroupNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GroupNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Dissolve groups or frames, moving their children to the parent without moving them on screen.")]
+    async fn ungroup_nodes(&self, p: Parameters<UngroupNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::UngroupNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Add a page and make it the current page.")]
+    async fn create_page(&self, p: Parameters<CreatePageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CreatePage(p.0), &peer).await
+    }
+
+    #[tool(description = "Switch the current page.")]
+    async fn set_current_page(&self, p: Parameters<SetCurrentPageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetCurrentPage(p.0), &peer).await
+    }
+
+    #[tool(description = "Layers currently selected in the editor, with all their properties. \
+        When the user says \"this\" or \"the selected ...\", this is what they mean.")]
+    async fn get_selection(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GetSelection(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Select layers in the editor (e.g. to show the user what you changed).")]
+    async fn set_selection(&self, p: Parameters<SetSelectionParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetSelection(p.0), &peer).await
+    }
+
+    #[tool(description = "Run several commands as one atomic, undoable step. Each entry is \
+        {\"command\": \"<tool name>\", ...its parameters}. `$refs` carry across commands.")]
+    async fn batch(&self, p: Parameters<BatchParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::Batch(p.0), &peer).await
+    }
+
+    #[tool(description = "Undo your last change. Only affects changes made by you, never the user's.")]
+    async fn undo(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::Undo(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Redo your last undone change.")]
+    async fn redo(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::Redo(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Render a node or page to a PNG image so you can see the result.")]
+    async fn render(&self, p: Parameters<RenderParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::Render(p.0), &peer).await
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for FreegmaServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("freegma", env!("CARGO_PKG_VERSION")))
+            .with_instructions(format!("{}\nThis server is {}.", fg_api::AGENT_GUIDE, self.backend.describe()))
+    }
+}
+
+/// Serves MCP over stdio until the client disconnects.
+pub async fn serve_stdio(backend: Arc<dyn Backend>) -> anyhow::Result<()> {
+    let service = FreegmaServer::new(backend).serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}

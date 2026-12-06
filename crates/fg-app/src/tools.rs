@@ -1,0 +1,115 @@
+//! Canvas tools and the floating toolbar. Icons are original inline SVGs.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Move,
+    Frame,
+    Rectangle,
+    Ellipse,
+    Text,
+    Hand,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 6] = [Tool::Move, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Text, Tool::Hand];
+
+    pub fn from_key(key: &str) -> Option<Tool> {
+        Some(match key {
+            "v" => Tool::Move,
+            "f" | "a" => Tool::Frame,
+            "r" => Tool::Rectangle,
+            "o" => Tool::Ellipse,
+            "t" => Tool::Text,
+            "h" => Tool::Hand,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Move => "Move (V)",
+            Tool::Frame => "Frame (F)",
+            Tool::Rectangle => "Rectangle (R)",
+            Tool::Ellipse => "Ellipse (O)",
+            Tool::Text => "Text (T)",
+            Tool::Hand => "Hand (H)",
+        }
+    }
+
+    /// Node type created by shape tools.
+    pub fn node_type(self) -> Option<&'static str> {
+        match self {
+            Tool::Frame => Some("FRAME"),
+            Tool::Rectangle => Some("RECTANGLE"),
+            Tool::Ellipse => Some("ELLIPSE"),
+            _ => None,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tool::Move => ICON_MOVE,
+            Tool::Frame => ICON_FRAME,
+            Tool::Rectangle => ICON_RECT,
+            Tool::Ellipse => ICON_ELLIPSE,
+            Tool::Text => ICON_TEXT,
+            Tool::Hand => ICON_HAND,
+        }
+    }
+}
+
+const ICON_MOVE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 3.5 18.5 12l-6 1.2-3.1 6.3z" fill="black"/></svg>"#;
+const ICON_FRAME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 3.5v17M15.5 3.5v17M3.5 8.5h17M3.5 15.5h17" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
+const ICON_RECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4.8" y="4.8" width="14.4" height="14.4" rx="1" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
+const ICON_ELLIPSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.3" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
+const ICON_TEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 7V5h13v2M12 5v14M9 19h6" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
+const ICON_HAND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 12.5V7a1.4 1.4 0 0 1 2.8 0v4.5M11.3 11V5.4a1.4 1.4 0 0 1 2.8 0V11M14.1 11V7a1.4 1.4 0 0 1 2.8 0v6.8a6 6 0 0 1-6 6h-.6a5.6 5.6 0 0 1-4.4-2.1l-2.4-3a1.4 1.4 0 0 1 2.1-1.9l1.9 1.8v-2.1" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+/// Selection handles, by position on the node's local box (fractions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    NW,
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+}
+
+impl Handle {
+    pub const ALL: [Handle; 8] = [Handle::NW, Handle::N, Handle::NE, Handle::E, Handle::SE, Handle::S, Handle::SW, Handle::W];
+
+    /// Position as fractions of width/height.
+    pub fn pos(self) -> (f64, f64) {
+        match self {
+            Handle::NW => (0.0, 0.0),
+            Handle::N => (0.5, 0.0),
+            Handle::NE => (1.0, 0.0),
+            Handle::E => (1.0, 0.5),
+            Handle::SE => (1.0, 1.0),
+            Handle::S => (0.5, 1.0),
+            Handle::SW => (0.0, 1.0),
+            Handle::W => (0.0, 0.5),
+        }
+    }
+
+    pub fn moves_x(self) -> bool {
+        self.pos().0 != 0.5
+    }
+
+    pub fn moves_y(self) -> bool {
+        self.pos().1 != 0.5
+    }
+
+    pub fn cursor(self) -> gpui::CursorStyle {
+        use gpui::CursorStyle::*;
+        match self {
+            Handle::N | Handle::S => ResizeUpDown,
+            Handle::E | Handle::W => ResizeLeftRight,
+            Handle::NW | Handle::SE => ResizeUpLeftDownRight,
+            Handle::NE | Handle::SW => ResizeUpRightDownLeft,
+        }
+    }
+}

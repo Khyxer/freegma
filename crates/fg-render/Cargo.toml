@@ -1,0 +1,12 @@
+[package]
+name = "fg-render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fg-model.workspace = true
+vello_cpu.workspace = true
+kurbo.workspace = true
+anyhow.workspace = true
+parley = "0.14"

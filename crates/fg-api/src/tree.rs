@@ -1,0 +1,154 @@
+//! Node serialization for agents: compact text outline and JSON.
+
+use fg_model::{Document, Node, NodeId, NodeKind};
+use serde_json::{Map, Value, json};
+use std::fmt::Write as _;
+
+const TEXT_KEYS: &[&str] = &[
+    "characters",
+    "font_family",
+    "font_size",
+    "font_weight",
+    "line_height",
+    "letter_spacing",
+    "text_align",
+    "text_auto_resize",
+];
+
+/// Whether a property applies to a node of `kind`.
+fn relevant(kind: NodeKind, key: &str) -> bool {
+    match key {
+        k if TEXT_KEYS.contains(&k) => kind == NodeKind::Text,
+        "clips_content" => kind == NodeKind::Frame,
+        "corner_radius" => matches!(kind, NodeKind::Frame | NodeKind::Rectangle),
+        "fills" | "strokes" | "stroke_weight" | "stroke_align" => {
+            !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
+        }
+        "x" | "y" | "width" | "height" | "rotation" | "opacity" | "locked" => {
+            !matches!(kind, NodeKind::Page | NodeKind::Document)
+        }
+        _ => true,
+    }
+}
+
+/// Keeps only properties that apply to `kind`, preserving field order.
+fn retain_relevant(kind: NodeKind, map: &mut Map<String, Value>) {
+    *map = std::mem::take(map).into_iter().filter(|(k, _)| relevant(kind, k)).collect();
+}
+
+fn to_map(v: Value) -> Map<String, Value> {
+    match v {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+/// Full JSON description of one node: every relevant property, children ids
+/// and its bounds in page coordinates.
+pub fn node_json(doc: &Document, n: &Node) -> Value {
+    let mut props = to_map(serde_json::to_value(n.props.to_patch()).expect("serializable"));
+    retain_relevant(n.kind, &mut props);
+    let mut m = Map::new();
+    m.insert("id".into(), n.id.to_string().into());
+    m.insert("type".into(), n.kind.as_str().into());
+    if let Some(p) = n.parent {
+        m.insert("parent".into(), p.to_string().into());
+    }
+    m.extend(props);
+    if n.kind.is_container() {
+        m.insert("children".into(), n.children.iter().map(|c| Value::from(c.to_string())).collect());
+    }
+    if let Some(b) = doc.page_bounds(n.id) {
+        m.insert("absolute_bounds".into(), json!({"x": b.x0, "y": b.y0, "width": b.width(), "height": b.height()}));
+    }
+    Value::Object(m)
+}
+
+/// Nested JSON tree with only non-default properties.
+pub fn tree_json(doc: &Document, id: NodeId, depth: Option<u32>) -> Value {
+    let n = &doc.get(id).expect("caller checked");
+    let mut props = to_map(serde_json::to_value(n.props.diff(&n.kind.default_props())).expect("serializable"));
+    retain_relevant(n.kind, &mut props);
+    let mut m = Map::new();
+    m.insert("id".into(), id.to_string().into());
+    m.insert("type".into(), n.kind.as_str().into());
+    m.insert("name".into(), n.props.name.clone().into());
+    m.extend(props);
+    if !n.children.is_empty() {
+        if depth == Some(0) {
+            m.insert("children_count".into(), n.children.len().into());
+        } else {
+            let d = depth.map(|d| d - 1);
+            m.insert("children".into(), n.children.iter().map(|c| tree_json(doc, *c, d)).collect());
+        }
+    }
+    Value::Object(m)
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}").trim_end_matches('0').to_string() }
+}
+
+fn compact(v: &Value) -> String {
+    match v {
+        Value::String(s) if !s.contains(' ') && !s.is_empty() => s.clone(),
+        Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), fmt_num),
+        Value::Array(items) => format!("[{}]", items.iter().map(compact).collect::<Vec<_>>().join(",")),
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("SOLID") && o.len() == 2 => {
+            compact(&o["color"])
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Compact outline: `TYPE id "name" x,y w×h key=value...`, children indented.
+/// Only non-default properties are listed.
+pub fn tree_text(doc: &Document, id: NodeId, depth: Option<u32>) -> String {
+    let mut out = String::new();
+    write_line(doc, id, 0, depth, &mut out);
+    out
+}
+
+fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out: &mut String) {
+    let Some(n) = doc.get(id) else { return };
+    let p = &n.props;
+    let _ = write!(out, "{}{} {} {:?}", "  ".repeat(indent), n.kind, id, p.name);
+    if !matches!(n.kind, NodeKind::Page | NodeKind::Document) {
+        let _ = write!(out, " {},{} {}x{}", fmt_num(p.x), fmt_num(p.y), fmt_num(p.width), fmt_num(p.height));
+    }
+    let mut diff = to_map(serde_json::to_value(p.diff(&n.kind.default_props())).expect("serializable"));
+    retain_relevant(n.kind, &mut diff);
+    if diff.contains_key("visible") {
+        out.push_str(" hidden");
+    }
+    for (k, v) in diff.iter().filter(|(k, _)| !["name", "x", "y", "width", "height", "visible"].contains(&k.as_str())) {
+        let _ = write!(out, " {k}={}", compact(v));
+    }
+    out.push('\n');
+    if n.children.is_empty() {
+        return;
+    }
+    if depth == Some(0) {
+        let _ = writeln!(out, "{}… {} children", "  ".repeat(indent + 1), n.children.len());
+        return;
+    }
+    // Top-most layer first, like the layers panel.
+    for c in n.children.iter().rev() {
+        write_line(doc, *c, indent + 1, depth.map(|d| d - 1), out);
+    }
+}
+
+/// A node subtree as a `create_nodes` spec (type, non-default properties,
+/// children), e.g. for copy/paste.
+pub fn node_spec(doc: &Document, id: NodeId) -> Option<Value> {
+    let n = doc.get(id)?;
+    let mut props = to_map(serde_json::to_value(n.props.diff(&n.kind.default_props())).expect("serializable"));
+    retain_relevant(n.kind, &mut props);
+    let mut m = Map::new();
+    m.insert("type".into(), n.kind.as_str().into());
+    m.extend(props);
+    if !n.children.is_empty() {
+        m.insert("children".into(), n.children.iter().filter_map(|c| node_spec(doc, *c)).collect());
+    }
+    Some(Value::Object(m))
+}

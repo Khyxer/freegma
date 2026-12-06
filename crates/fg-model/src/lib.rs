@@ -1,0 +1,153 @@
+//! Freegma document model.
+//!
+//! A document is a tree: `Document` root → `Page`s → layers (frames, shapes,
+//! text...). Every change goes through an [`Op`]; applying an op returns its
+//! inverse, which is how undo/redo, transactions and (later) multiplayer work.
+
+mod color;
+mod document;
+mod ops;
+mod props;
+
+pub use color::Color;
+pub use document::{Document, DocumentError, Node, NodeData};
+pub use ops::Op;
+pub use props::{Paint, Props, PropsPatch, StrokeAlign, TextAlign, TextAutoResize};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+/// Globally unique node id: `client:sequence`, written as `"1:23"`.
+///
+/// `client` identifies who created the node (each editing session gets its
+/// own), so ids never collide when several clients edit the same document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId {
+    pub client: u32,
+    pub seq: u32,
+}
+
+impl NodeId {
+    pub const ROOT: NodeId = NodeId { client: 0, seq: 0 };
+
+    pub const fn new(client: u32, seq: u32) -> Self {
+        Self { client, seq }
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.client, self.seq)
+    }
+}
+
+impl FromStr for NodeId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (c, q) = s.split_once(':').ok_or_else(|| format!("invalid node id '{s}', expected 'client:seq' like '1:23'"))?;
+        Ok(Self {
+            client: c.trim().parse().map_err(|_| format!("invalid node id '{s}'"))?,
+            seq: q.trim().parse().map_err(|_| format!("invalid node id '{s}'"))?,
+        })
+    }
+}
+
+impl Serialize for NodeId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for NodeId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for NodeId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "NodeId".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "pattern": "^\\d+:\\d+$",
+            "description": "Node id, e.g. \"1:23\""
+        })
+    }
+}
+
+/// What a node is. Determines how it renders and which properties matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NodeKind {
+    Document,
+    Page,
+    /// Container with its own fill/stroke; clips its children by default.
+    Frame,
+    /// Logical container without visuals of its own.
+    Group,
+    Rectangle,
+    Ellipse,
+    Text,
+}
+
+impl NodeKind {
+    pub fn is_container(self) -> bool {
+        matches!(self, NodeKind::Document | NodeKind::Page | NodeKind::Frame | NodeKind::Group)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeKind::Document => "DOCUMENT",
+            NodeKind::Page => "PAGE",
+            NodeKind::Frame => "FRAME",
+            NodeKind::Group => "GROUP",
+            NodeKind::Rectangle => "RECTANGLE",
+            NodeKind::Ellipse => "ELLIPSE",
+            NodeKind::Text => "TEXT",
+        }
+    }
+
+    /// Default properties for a freshly created node of this kind, matching
+    /// what a designer would expect from the corresponding tool.
+    pub fn default_props(self) -> Props {
+        let mut p = Props::default();
+        match self {
+            NodeKind::Document => p.name = "Document".into(),
+            NodeKind::Page => p.name = "Page".into(),
+            NodeKind::Frame => {
+                p.name = "Frame".into();
+                p.fills = vec![Paint::solid(Color::WHITE)];
+                p.clips_content = true;
+            }
+            NodeKind::Group => p.name = "Group".into(),
+            NodeKind::Rectangle => {
+                p.name = "Rectangle".into();
+                p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];
+            }
+            NodeKind::Ellipse => {
+                p.name = "Ellipse".into();
+                p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];
+            }
+            NodeKind::Text => {
+                p.name = "Text".into();
+                p.fills = vec![Paint::solid(Color::BLACK)];
+                p.width = 0.0;
+                p.height = 0.0;
+            }
+        }
+        p
+    }
+}
+
+impl fmt::Display for NodeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

@@ -1,0 +1,505 @@
+//! Side panels and the floating toolbar.
+
+use crate::editor::{Editor, fmt};
+use crate::text_field::TextField;
+use crate::theme::*;
+use crate::tools::Tool;
+use fg_model::{Node, NodeId, NodeKind, Paint, TextAlign, TextAutoResize};
+use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list};
+use serde_json::json;
+
+fn kind_glyph(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Frame => "#",
+        NodeKind::Group => "◫",
+        NodeKind::Rectangle => "□",
+        NodeKind::Ellipse => "○",
+        NodeKind::Text => "T",
+        NodeKind::Page | NodeKind::Document => "",
+    }
+}
+
+fn section_title(title: &'static str) -> gpui::Div {
+    div().px(px(16.)).pt(px(12.)).pb(px(6.)).text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title)
+}
+
+fn section() -> gpui::Div {
+    div().flex().flex_col().gap(px(6.)).px(px(16.)).py(px(12.)).border_b_1().border_color(rgb(BORDER))
+}
+
+fn header(title: impl Into<SharedString>) -> gpui::Div {
+    div().flex().items_center().justify_between().h(px(20.)).child(
+        div().text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()),
+    )
+}
+
+/// Labeled input, Figma-style: a short muted prefix inside the field row.
+fn labeled(prefix: &'static str, field: Entity<TextField>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .flex_1()
+        .min_w_0()
+        .child(div().w(px(14.)).flex_none().text_color(rgb(TEXT_MUTED)).child(prefix))
+        .child(div().flex_1().min_w_0().child(field))
+}
+
+fn row2(a: impl IntoElement, b: impl IntoElement) -> gpui::Div {
+    div().flex().gap(px(8.)).child(a).child(b)
+}
+
+fn icon_button(id: impl Into<SharedString>, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(px(3.))
+        .text_color(rgb(TEXT_MUTED))
+        .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT)))
+        .child(label)
+}
+
+fn toggle(id: impl Into<SharedString>, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(24.))
+        .flex_1()
+        .rounded(px(3.))
+        .text_color(rgb(if active { TEXT } else { TEXT_MUTED }))
+        .bg(rgb(if active { BG_HOVER } else { BG_FIELD }))
+        .hover(|s| s.text_color(rgb(TEXT)))
+        .child(label)
+}
+
+impl Editor {
+    pub(crate) fn title(&self) -> String {
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("Untitled".to_string(), |s| s.to_string_lossy().to_string());
+        let dirty = self.engine.borrow().document().version() != self.saved_version;
+        if dirty { format!("{name} •") } else { name }
+    }
+
+    /// Flattened layer rows (depth, id, has children), cached per document
+    /// version / page / collapse state.
+    fn refresh_layer_rows(&mut self) {
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let page = engine.current_page();
+        // Reveal selected layers inside collapsed parents.
+        for id in engine.selection() {
+            let mut cur = doc.get(*id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                if self.collapsed.remove(&p) {
+                    self.collapse_gen += 1;
+                }
+                cur = doc.get(p).and_then(|n| n.parent);
+            }
+        }
+        let key = (doc.version(), page, self.collapse_gen);
+        if self.layer_rows_key == Some(key) {
+            return;
+        }
+        let mut rows = vec![];
+        let mut stack: Vec<(usize, NodeId)> = doc.get(page).map(|p| p.children.iter().map(|c| (0, *c)).collect()).unwrap_or_default();
+        // Children are bottom-to-top; the panel lists top-most first.
+        while let Some((depth, id)) = stack.pop() {
+            let Some(n) = doc.get(id) else { continue };
+            rows.push((depth, id, !n.children.is_empty()));
+            if !self.collapsed.contains(&id) {
+                stack.extend(n.children.iter().map(|c| (depth + 1, *c)));
+            }
+        }
+        self.layer_rows = std::rc::Rc::new(rows);
+        self.layer_rows_key = Some(key);
+    }
+
+    fn render_layer_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let rows = self.layer_rows.clone();
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let selection = engine.selection();
+        rows[range.start.min(rows.len())..range.end.min(rows.len())]
+            .iter()
+            .filter_map(|&(depth, id, has_children)| {
+                let n = doc.get(id)?;
+                let selected = selection.contains(&id);
+                let hidden = !n.props.visible;
+                let collapsed = self.collapsed.contains(&id);
+                Some(
+                    div()
+                        .id(SharedString::from(format!("layer-{id}")))
+                        .group("layer")
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .pl(px(8. + depth as f32 * 14.))
+                        .pr(px(8.))
+                        .h(px(28.))
+                        .text_color(rgb(if hidden { TEXT_MUTED } else { TEXT }))
+                        .when(selected, |d| d.bg(rgb(BG_SELECTED)))
+                        .when(!selected, |d| d.hover(|s| s.bg(rgb(BG_HOVER))))
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                            this.stop_text_edit(window, cx);
+                            let mut e = this.engine.borrow_mut();
+                            let mut sel = e.selection().to_vec();
+                            if ev.modifiers().shift {
+                                if let Some(i) = sel.iter().position(|s| *s == id) {
+                                    sel.remove(i);
+                                } else {
+                                    sel.push(id);
+                                }
+                            } else {
+                                sel = vec![id];
+                            }
+                            e.select(sel);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("fold-{id}")))
+                                .w(px(12.))
+                                .text_color(rgb(TEXT_MUTED))
+                                .when(has_children, |d| {
+                                    d.child(if collapsed { "▸" } else { "▾" }).on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if !this.collapsed.remove(&id) {
+                                            this.collapsed.insert(id);
+                                        }
+                                        this.collapse_gen += 1;
+                                        cx.notify();
+                                    }))
+                                }),
+                        )
+                        .child(div().w(px(14.)).text_color(rgb(TEXT_MUTED)).child(kind_glyph(n.kind)))
+                        .child(div().flex_1().overflow_hidden().child(SharedString::from(n.props.name.clone())))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("vis-{id}")))
+                                .px(px(4.))
+                                .text_color(rgb(TEXT_MUTED))
+                                .when(!hidden, |d| d.invisible().group_hover("layer", |s| s.visible()))
+                                .hover(|s| s.text_color(rgb(TEXT)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "visible": hidden}]}), cx);
+                                }))
+                                .child(if hidden { "hidden" } else { "hide" }),
+                        ),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn layers_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.refresh_layer_rows();
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let pages: Vec<_> = doc
+            .pages()
+            .iter()
+            .map(|p| (*p, doc.get(*p).map(|n| n.props.name.clone()).unwrap_or_default(), *p == engine.current_page()))
+            .collect();
+        drop(engine);
+
+        let page_rows = pages.into_iter().map(|(id, name, current)| {
+            div()
+                .id(SharedString::from(format!("page-{id}")))
+                .px(px(16.))
+                .py(px(5.))
+                .text_color(rgb(if current { TEXT } else { TEXT_MUTED }))
+                .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.stop_text_edit(window, cx);
+                    this.engine.borrow_mut().set_page(id);
+                    this.needs_fit = true;
+                    cx.notify();
+                }))
+                .child(name)
+        });
+        let count = self.layer_rows.len();
+
+        div()
+            .w(px(240.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .text_color(rgb(TEXT))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(13.))
+                    .child(self.title()),
+            )
+            .child(section_title("Pages"))
+            .child(div().flex().flex_col().pb(px(8.)).border_b_1().border_color(rgb(BORDER)).children(page_rows))
+            .child(section_title("Layers"))
+            .child(
+                uniform_list("layers", count, cx.processor(|this, range, _, cx| this.render_layer_rows(range, cx)))
+                    .w_full()
+                    .flex_1()
+                    .min_h_0(),
+            )
+            .into_any_element()
+    }
+
+    fn paints_section(&mut self, title: &'static str, key: &'static str, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let paints = if key == "fills" { &node.props.fills } else { &node.props.strokes };
+        let id = node.id;
+        let default = if key == "fills" { "#D9D9D9" } else { "#000000" };
+        let add = icon_button(format!("add-{key}"), "+").on_click(cx.listener(move |this, _, _, cx| {
+            let paints = {
+                let e = this.engine.borrow();
+                let Some(n) = e.document().get(id) else { return };
+                let mut p = if key == "fills" { n.props.fills.clone() } else { n.props.strokes.clone() };
+                p.push(Paint::solid(default.parse().expect("valid")));
+                p
+            };
+            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), key: paints}]}), cx);
+        }));
+        let mut s = section().child(header(title).child(add));
+        for (i, paint) in paints.iter().enumerate().rev() {
+            let Paint::Solid { color, opacity, .. } = paint;
+            let hex = color.to_string().trim_start_matches('#').to_string();
+            let field = self.field(&format!("{key}:{i}"), hex, window, cx);
+            let remove = icon_button(format!("rm-{key}-{i}"), "−").on_click(cx.listener(move |this, _, _, cx| {
+                let paints = {
+                    let e = this.engine.borrow();
+                    let Some(n) = e.document().get(id) else { return };
+                    let mut p = if key == "fills" { n.props.fills.clone() } else { n.props.strokes.clone() };
+                    if i < p.len() {
+                        p.remove(i);
+                    }
+                    p
+                };
+                this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), key: paints}]}), cx);
+            }));
+            s = s.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().size(px(16.)).flex_none().rounded(px(2.)).border_1().border_color(rgb(BORDER)).bg(crate::canvas::to_rgba(*color)))
+                    .child(div().flex_1().min_w_0().child(field))
+                    .child(div().w(px(36.)).text_color(rgb(TEXT_MUTED)).child(format!("{}%", fmt(opacity * 100.0))))
+                    .child(remove),
+            );
+        }
+        if key == "strokes" && !paints.is_empty() {
+            let weight = self.field("stroke_weight", fmt(node.props.stroke_weight), window, cx);
+            let align = node.props.stroke_align;
+            let mut aligns = div().flex().gap(px(2.)).flex_1();
+            for (label, value) in [("Inside", "INSIDE"), ("Center", "CENTER"), ("Outside", "OUTSIDE")] {
+                let active = serde_json::to_value(align).ok().and_then(|v| v.as_str().map(String::from)).as_deref() == Some(value);
+                aligns = aligns.child(toggle(format!("sa-{value}"), label, active).on_click(cx.listener(move |this, _, _, cx| {
+                    this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "stroke_align": value}]}), cx);
+                })));
+            }
+            s = s.child(row2(div().w(px(70.)).child(labeled("W", weight)), aligns));
+        }
+        s
+    }
+
+    pub(crate) fn properties_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (selection, page_info, activity) = {
+            let engine = self.engine.borrow();
+            let doc = engine.document();
+            let sel: Vec<Node> = engine.selection().iter().filter_map(|id| doc.get(*id)).cloned().collect();
+            let page = doc.get(engine.current_page()).map(|p| p.props.name.clone()).unwrap_or_default();
+            let bg = fg_api::page_background(doc, engine.current_page()).to_string();
+            let activity: Vec<_> = engine.activity().rev().take(8).map(|a| (a.author.clone(), a.label.clone())).collect();
+            (sel, (page, bg), activity)
+        };
+        let mut panel = div().id("props").w(px(260.)).h_full().flex().flex_col().overflow_y_scroll().border_l_1().border_color(rgb(BORDER));
+
+        match selection.as_slice() {
+            [] => {
+                let name = self.field("page_name", page_info.0, window, cx);
+                panel = panel.child(
+                    section()
+                        .child(header("Page"))
+                        .child(labeled("", name))
+                        .child(div().flex().justify_between().child(div().text_color(rgb(TEXT_MUTED)).child("Background")).child(div().text_color(rgb(TEXT)).child(page_info.1))),
+                );
+            }
+            [n] => {
+                let p = &n.props;
+                let id = n.id;
+                let name = self.field("name", p.name.clone(), window, cx);
+                let x = self.field("x", fmt(p.x), window, cx);
+                let y = self.field("y", fmt(p.y), window, cx);
+                let w = self.field("width", fmt(p.width), window, cx);
+                let h = self.field("height", fmt(p.height), window, cx);
+                let rot = self.field("rotation", format!("{}°", fmt(p.rotation)), window, cx);
+                let op = self.field("opacity", format!("{}%", fmt(p.opacity * 100.0)), window, cx);
+                let mut layer = section()
+                    .child(header(n.kind.as_str()).child(div().text_color(rgb(TEXT_MUTED)).child(id.to_string())))
+                    .child(labeled("", name))
+                    .child(row2(labeled("X", x), labeled("Y", y)))
+                    .child(row2(labeled("W", w), labeled("H", h)))
+                    .child(row2(labeled("↻", rot), labeled("◐", op)));
+                if matches!(n.kind, NodeKind::Frame | NodeKind::Rectangle) {
+                    let r = self.field("corner_radius", fmt(p.corner_radius), window, cx);
+                    let mut radius_row = row2(labeled("◜", r), div().flex_1());
+                    if n.kind == NodeKind::Frame {
+                        let clips = p.clips_content;
+                        radius_row = row2(
+                            div().flex_1().child(labeled("◜", self.field("corner_radius", fmt(p.corner_radius), window, cx))),
+                            toggle("clip", "Clip content", clips).on_click(cx.listener(move |this, _, _, cx| {
+                                this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "clips_content": !clips}]}), cx);
+                            })),
+                        );
+                    }
+                    layer = layer.child(radius_row);
+                }
+                panel = panel.child(layer);
+
+                if n.kind == NodeKind::Text {
+                    let family = self.field("font_family", p.font_family.clone(), window, cx);
+                    let size = self.field("font_size", fmt(p.font_size), window, cx);
+                    let weight = self.field("font_weight", p.font_weight.to_string(), window, cx);
+                    let lh = self.field("line_height", p.line_height.map_or("Auto".into(), fmt), window, cx);
+                    let ls = self.field("letter_spacing", fmt(p.letter_spacing), window, cx);
+                    let mut aligns = div().flex().gap(px(2.)).flex_1();
+                    for (label, value, a) in [("Left", "LEFT", TextAlign::Left), ("Center", "CENTER", TextAlign::Center), ("Right", "RIGHT", TextAlign::Right)] {
+                        aligns = aligns.child(toggle(format!("ta-{value}"), label, p.text_align == a).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "text_align": value}]}), cx);
+                        })));
+                    }
+                    let mut sizing = div().flex().gap(px(2.)).flex_1();
+                    for (label, value, a) in [
+                        ("Auto width", "WIDTH_AND_HEIGHT", TextAutoResize::WidthAndHeight),
+                        ("Auto height", "HEIGHT", TextAutoResize::Height),
+                        ("Fixed", "NONE", TextAutoResize::None),
+                    ] {
+                        sizing = sizing.child(toggle(format!("tr-{value}"), label, p.text_auto_resize == a).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "text_auto_resize": value}]}), cx);
+                        })));
+                    }
+                    panel = panel.child(
+                        section()
+                            .child(header("Text"))
+                            .child(labeled("", family))
+                            .child(row2(labeled("Aa", size), labeled("B", weight)))
+                            .child(row2(labeled("↕", lh), labeled("↔", ls)))
+                            .child(aligns)
+                            .child(sizing),
+                    );
+                }
+                if n.kind != NodeKind::Group {
+                    panel = panel.child(self.paints_section("Fill", "fills", n, window, cx));
+                    panel = panel.child(self.paints_section("Stroke", "strokes", n, window, cx));
+                }
+            }
+            many => {
+                panel = panel.child(section().child(header("Selection")).child(div().text_color(rgb(TEXT_MUTED)).child(format!("{} layers", many.len()))));
+            }
+        }
+
+        if !activity.is_empty() {
+            let mut s = section().child(header("Activity"));
+            for (author, label) in activity {
+                let agent = author.starts_with("agent");
+                s = s.child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(div().text_color(rgb(if agent { AGENT } else { TEXT_MUTED })).child(author))
+                        .child(div().text_color(rgb(TEXT)).overflow_hidden().child(label)),
+                );
+            }
+            panel = panel.child(s);
+        }
+        panel.into_any_element()
+    }
+
+    /// Connected agents, top-right of the canvas. Click one to see what it's doing.
+    pub(crate) fn presence_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.agents.retain(|_, (seen, _)| seen.elapsed() < crate::editor::AGENT_SEEN);
+        if self.agents.is_empty() {
+            return None;
+        }
+        let mut agents: Vec<_> = self.agents.iter().map(|(n, (_, w))| (n.clone(), w.is_some_and(|w| w.elapsed() < crate::editor::AGENT_ACTIVE))).collect();
+        agents.sort();
+        let pills = agents.into_iter().map(|(name, working)| {
+            let n = name.clone();
+            div()
+                .id(SharedString::from(format!("agent-{name}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(12.))
+                .bg(rgb(if working { AGENT } else { BG_PANEL }))
+                .border_1()
+                .border_color(rgb(if working { AGENT } else { BORDER }))
+                .text_color(rgb(if working { 0xffffff } else { TEXT }))
+                .hover(|s| s.border_color(rgb(AGENT)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.follow_agent(&n);
+                    cx.notify();
+                }))
+                .child(div().size(px(6.)).rounded(px(3.)).bg(rgb(if working { 0xffffff } else { AGENT })))
+                .child(name)
+                .child(div().text_color(rgb(if working { 0xffffff } else { TEXT_MUTED })).child(if working { "editing" } else { "connected" }))
+        });
+        Some(div().absolute().top(px(12.)).right(px(12.)).flex().gap(px(6.)).occlude().children(pills).into_any_element())
+    }
+
+    pub(crate) fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = Tool::ALL.into_iter().map(|t| {
+            let active = self.tool == t;
+            div()
+                .id(SharedString::from(t.label()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(px(5.))
+                .when(active, |d| d.bg(rgb(ACCENT)))
+                .when(!active, |d| d.hover(|s| s.bg(rgb(BG_HOVER))))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.stop_text_edit(window, cx);
+                    this.set_tool(t);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }))
+                .child(svg().size(px(18.)).data(t.icon().as_bytes()).text_color(rgb(if active { 0xffffff } else { TEXT })))
+        });
+        div()
+            .absolute()
+            .bottom(px(16.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .bg(rgb(BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .shadow_md()
+                    .occlude()
+                    .children(buttons),
+            )
+            .into_any_element()
+    }
+}

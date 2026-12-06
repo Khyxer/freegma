@@ -1,0 +1,16 @@
+[package]
+name = "fg-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fg"
+path = "src/main.rs"
+
+[dependencies]
+fg-api.workspace = true
+fg-mcp.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

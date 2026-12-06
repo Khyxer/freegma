@@ -1,0 +1,446 @@
+//! Command definitions. These types are the public contract of Freegma: the
+//! UI, the live socket and the MCP server all speak them, and their JSON
+//! schemas (with doc comments as descriptions) are what agents see.
+
+use fg_model::{Color, NodeKind, PropsPatch};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+/// Reference to a node: an id like `"1:23"`, or `"$name"` for a node created
+/// earlier in the same request with `"ref": "name"`.
+pub type NodeRef = String;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeFormat {
+    /// Compact indented outline, one node per line (token-efficient).
+    #[default]
+    Text,
+    /// Nested JSON with every non-default property.
+    Json,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetTreeParams {
+    /// Node to start from. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<NodeRef>,
+    /// Maximum depth below the root. Defaults to unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+    /// Output format. Defaults to "text".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<TreeFormat>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetNodesParams {
+    /// Nodes to read.
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindNodesParams {
+    /// Case-insensitive substring of the layer name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Only nodes of this type.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<NodeKind>,
+    /// Case-insensitive substring of a text node's content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Search inside this node. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<NodeRef>,
+    /// Maximum number of results. Defaults to 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNodesParams {
+    /// Parent for the new nodes. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeRef>,
+    /// Position among the parent's children (0 = bottom). Defaults to the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// Nodes to create, each optionally with nested children.
+    pub nodes: Vec<NodeSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateNodesParams {
+    /// Property changes, one entry per node.
+    pub updates: Vec<UpdateSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteNodesParams {
+    /// Nodes to delete (with all their children).
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveNodesParams {
+    /// Nodes to move, kept in this order.
+    pub ids: Vec<NodeRef>,
+    /// New parent (page, frame or group). x/y stay relative to the parent.
+    pub parent: NodeRef,
+    /// Position among the new parent's children (0 = bottom). Defaults to the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateNodesParams {
+    /// Nodes to duplicate (with their children). Copies go right above each original.
+    pub ids: Vec<NodeRef>,
+    /// Horizontal offset of the copies, in pixels. Defaults to 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f64>,
+    /// Vertical offset of the copies, in pixels. Defaults to 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GroupKind {
+    #[default]
+    Group,
+    Frame,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupNodesParams {
+    /// Sibling nodes to wrap (same parent).
+    pub ids: Vec<NodeRef>,
+    /// GROUP (default; resizes to fit its children) or FRAME (wrap in a frame).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<GroupKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UngroupNodesParams {
+    /// Groups or frames to dissolve; their children move to the parent, keeping their position.
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatePageParams {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCurrentPageParams {
+    pub page: NodeRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetSelectionParams {
+    /// Nodes to select; empty clears the selection.
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchParams {
+    /// Name of the change, shown in undo history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Commands run in order as one atomic, undoable transaction. `$refs`
+    /// defined by earlier commands are visible to later ones.
+    #[schemars(schema_with = "batch_commands_schema")]
+    pub commands: Vec<Command>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderParams {
+    /// Node or page to render. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<NodeRef>,
+    /// Pixel density (1 = 100%). Defaults to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// The image is scaled down so its longest side fits. Defaults to 1600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dimension: Option<u32>,
+    /// Background color; transparent if omitted (pages use their canvas color).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
+}
+
+/// Compact schema for batch entries: repeating every command's full schema
+/// would multiply the tool list size; agents already know each tool's params.
+fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array",
+        "description": "Each entry is {\"command\": \"<tool name>\", ...that tool's parameters}, e.g. {\"command\": \"update_nodes\", \"updates\": [...]}.",
+        "items": {
+            "type": "object",
+            "properties": {"command": {"type": "string", "enum": [
+                "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
+                "group_nodes", "ungroup_nodes", "create_page",
+                "set_current_page", "set_selection", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
+            ]}},
+            "required": ["command"]
+        }
+    })
+}
+
+/// Every operation of the API. Serialized as `{"command": "<name>", ...params}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    GetDocument(Empty),
+    GetTree(GetTreeParams),
+    GetNodes(GetNodesParams),
+    FindNodes(FindNodesParams),
+    CreateNodes(CreateNodesParams),
+    UpdateNodes(UpdateNodesParams),
+    DeleteNodes(DeleteNodesParams),
+    MoveNodes(MoveNodesParams),
+    DuplicateNodes(DuplicateNodesParams),
+    GroupNodes(GroupNodesParams),
+    UngroupNodes(UngroupNodesParams),
+    CreatePage(CreatePageParams),
+    SetCurrentPage(SetCurrentPageParams),
+    GetSelection(Empty),
+    SetSelection(SetSelectionParams),
+    Batch(BatchParams),
+    Undo(Empty),
+    Redo(Empty),
+    Render(RenderParams),
+}
+
+impl Command {
+    /// Whether the command changes the document (and so creates an undo step).
+    pub fn is_mutation(&self) -> bool {
+        matches!(
+            self,
+            Command::CreateNodes(_)
+                | Command::UpdateNodes(_)
+                | Command::DeleteNodes(_)
+                | Command::MoveNodes(_)
+                | Command::DuplicateNodes(_)
+                | Command::GroupNodes(_)
+                | Command::UngroupNodes(_)
+                | Command::CreatePage(_)
+                | Command::Batch(_)
+        )
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::GetDocument(_) => "get_document",
+            Command::GetTree(_) => "get_tree",
+            Command::GetNodes(_) => "get_nodes",
+            Command::FindNodes(_) => "find_nodes",
+            Command::CreateNodes(_) => "create_nodes",
+            Command::UpdateNodes(_) => "update_nodes",
+            Command::DeleteNodes(_) => "delete_nodes",
+            Command::MoveNodes(_) => "move_nodes",
+            Command::DuplicateNodes(_) => "duplicate_nodes",
+            Command::GroupNodes(_) => "group_nodes",
+            Command::UngroupNodes(_) => "ungroup_nodes",
+            Command::CreatePage(_) => "create_page",
+            Command::SetCurrentPage(_) => "set_current_page",
+            Command::GetSelection(_) => "get_selection",
+            Command::SetSelection(_) => "set_selection",
+            Command::Batch(_) => "batch",
+            Command::Undo(_) => "undo",
+            Command::Redo(_) => "redo",
+            Command::Render(_) => "render",
+        }
+    }
+}
+
+// ---- Flat specs: {"type": ..., "children": [...], ...props} -----------------
+
+/// A node to create: `type`, any node properties, optional `ref` and nested
+/// `children`. Example:
+/// `{"type":"FRAME","name":"Card","width":320,"height":200,"fills":["#FFFFFF"],
+///   "children":[{"type":"TEXT","characters":"Hello","x":16,"y":16}]}`
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeSpec {
+    pub kind: NodeKind,
+    pub reference: Option<String>,
+    pub props: PropsPatch,
+    pub children: Vec<NodeSpec>,
+}
+
+/// Property changes for one node: `id` plus the properties to set.
+/// Example: `{"id":"1:23","x":40,"fills":["#0D99FF"]}`
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateSpec {
+    pub id: NodeRef,
+    pub props: PropsPatch,
+}
+
+fn take<T: serde::de::DeserializeOwned, E: serde::de::Error>(map: &mut Map<String, Value>, key: &str) -> Result<Option<T>, E> {
+    map.remove(key)
+        .map(|v| serde_json::from_value(v).map_err(|e| E::custom(format!("{key}: {e}"))))
+        .transpose()
+}
+
+fn props_from<E: serde::de::Error>(map: Map<String, Value>) -> Result<PropsPatch, E> {
+    serde_json::from_value(Value::Object(map)).map_err(E::custom)
+}
+
+fn props_into_map(props: &PropsPatch) -> Map<String, Value> {
+    match serde_json::to_value(props).expect("serializable") {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    }
+}
+
+impl<'de> Deserialize<'de> for NodeSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut map = Map::deserialize(d)?;
+        let kind = take(&mut map, "type")?.ok_or_else(|| serde::de::Error::custom("node spec needs a \"type\""))?;
+        let reference: Option<String> = take(&mut map, "ref")?;
+        let children = take(&mut map, "children")?.unwrap_or_default();
+        Ok(Self { kind, reference, props: props_from(map)?, children })
+    }
+}
+
+impl Serialize for NodeSpec {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = props_into_map(&self.props);
+        map.insert("type".into(), serde_json::to_value(self.kind).expect("serializable"));
+        if let Some(r) = &self.reference {
+            map.insert("ref".into(), r.clone().into());
+        }
+        if !self.children.is_empty() {
+            map.insert("children".into(), serde_json::to_value(&self.children).expect("serializable"));
+        }
+        map.serialize(s)
+    }
+}
+
+impl JsonSchema for NodeSpec {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "NodeSpec".into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        let mut schema = PropsPatch::json_schema(g);
+        let kind = g.subschema_for::<NodeKind>();
+        let children = g.subschema_for::<Vec<NodeSpec>>();
+        let obj = schema.ensure_object();
+        obj.insert(
+            "description".into(),
+            "A node to create: `type`, any node properties, optional `ref` and nested `children`.".into(),
+        );
+        let props = obj.entry("properties").or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(props) = props {
+            props.insert("type".into(), kind.into());
+            props.insert(
+                "ref".into(),
+                json_schema!({"type": "string", "description": "Name for this node, usable as \"$name\" by later nodes/commands in the same request."}).into(),
+            );
+            let mut children: Value = children.into();
+            if let Value::Object(c) = &mut children {
+                c.insert("description".into(), "Child nodes (frames and groups only).".into());
+            }
+            props.insert("children".into(), children);
+        }
+        obj.insert("required".into(), Value::Array(vec!["type".into()]));
+        schema
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut map = Map::deserialize(d)?;
+        let id = take(&mut map, "id")?.ok_or_else(|| serde::de::Error::custom("update needs an \"id\""))?;
+        Ok(Self { id, props: props_from(map)? })
+    }
+}
+
+impl Serialize for UpdateSpec {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = props_into_map(&self.props);
+        map.insert("id".into(), self.id.clone().into());
+        map.serialize(s)
+    }
+}
+
+impl JsonSchema for UpdateSpec {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UpdateSpec".into()
+    }
+
+    fn json_schema(g: &mut SchemaGenerator) -> Schema {
+        let mut schema = PropsPatch::json_schema(g);
+        let obj = schema.ensure_object();
+        obj.insert("description".into(), "Node id plus the properties to change.".into());
+        if let Some(Value::Object(props)) = obj.get_mut("properties") {
+            props.insert(
+                "id".into(),
+                json_schema!({"type": "string", "description": "Node id (\"1:23\") or \"$ref\"."}).into(),
+            );
+        }
+        obj.insert("required".into(), Value::Array(vec!["id".into()]));
+        schema
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_roundtrip() {
+        let json = serde_json::json!({
+            "command": "batch",
+            "label": "Card",
+            "commands": [
+                {"command": "create_nodes", "nodes": [{"type": "FRAME", "ref": "card", "width": 320, "fills": ["#FFFFFF"],
+                    "children": [{"type": "TEXT", "characters": "Hi"}]}]},
+                {"command": "update_nodes", "updates": [{"id": "$card", "x": 10}]}
+            ]
+        });
+        let cmd: Command = serde_json::from_value(json.clone()).unwrap();
+        let back = serde_json::to_value(&cmd).unwrap();
+        let again: Command = serde_json::from_value(back).unwrap();
+        assert_eq!(cmd, again);
+    }
+
+    #[test]
+    fn typo_in_spec_is_an_error() {
+        let r: Result<NodeSpec, _> = serde_json::from_value(serde_json::json!({"type": "FRAME", "widht": 3}));
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("widht"), "{msg}");
+    }
+
+    #[test]
+    fn schema_has_flat_props() {
+        let s = serde_json::to_value(schemars::schema_for!(CreateNodesParams)).unwrap();
+        let spec = &s["$defs"]["NodeSpec"]["properties"];
+        assert!(spec["type"].is_object() && spec["width"].is_object() && spec["children"].is_object(), "{s:#}");
+    }
+}
