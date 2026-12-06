@@ -91,8 +91,24 @@ bundled (default family); other families come from the system, with sans-serif a
 Note for testing: KWin stops delivering frames while the session is locked (and to hidden
 windows), so the app intentionally doesn't render then.
 
+## Auto layout
+
+- Properties use Figma's plugin-API names, so agents already know them. On frames:
+  `layout_mode`, `item_spacing`, `padding_*`, `primary_axis_align_items`,
+  `counter_axis_align_items`. On every layer: `layout_sizing_horizontal/vertical`
+  (FIXED/HUG/FILL) and `layout_positioning` (AUTO/ABSOLUTE).
+- The engine re-runs layout after every mutating command (`relayout` in
+  `fg-api/src/engine.rs`): children first (hug sizes), then the frame, then children again
+  when FILL changed their size. Results are ordinary undoable x/y/width/height ops.
+- Text with FILL width re-wraps and gets its height re-measured.
+- UI: panel section (direction, gap, padding, distribute, align, W/H sizing), Shift+A
+  (infers direction and spacing; wraps a multi-selection in a hugging frame), and dragging
+  inside an auto layout frame reorders with an insertion line.
+- Other additions: multi-selection resize (scales within the union box) and Alt+drag to
+  duplicate.
+
 ## Next
 
-- Multi-selection resize, distance labels while moving, Alt+drag to duplicate.
-- Auto layout (Taffy), components and variants, images, gradients, effects.
+- Distance labels while moving; wrap in auto layout frames; min/max sizes.
+- Components and variants, images (needs a zipped .fgm with assets), gradients, effects.
 - Agent proposals: an agent can work on a draft branch the user accepts or rejects.
