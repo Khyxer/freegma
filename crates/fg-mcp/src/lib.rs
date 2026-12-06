@@ -242,6 +242,22 @@ impl FreegmaServer {
         self.call(Command::SetVariant(p.0), &peer).await
     }
 
+    #[tool(description = "Expose a component property bound to a layer by name: TEXT (its text), BOOLEAN (its visibility) \
+        or INSTANCE_SWAP (a nested instance's component). Put them on the COMPONENT_SET for variants.")]
+    async fn add_component_property(&self, p: Parameters<AddComponentPropertyParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::AddComponentProperty(p.0), &peer).await
+    }
+
+    #[tool(description = "Remove a component property definition.")]
+    async fn remove_component_property(&self, p: Parameters<RemoveComponentPropertyParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::RemoveComponentProperty(p.0), &peer).await
+    }
+
+    #[tool(description = "Set component property values on instances, e.g. {\"Label\": \"Comprar\", \"Show icon\": false, \"Icon\": \"1:9\"}.")]
+    async fn set_component_properties(&self, p: Parameters<SetComponentPropertiesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetComponentProperties(p.0), &peer).await
+    }
+
     #[tool(description = "Add a page and make it the current page.")]
     async fn create_page(&self, p: Parameters<CreatePageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::CreatePage(p.0), &peer).await

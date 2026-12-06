@@ -87,6 +87,12 @@ fn variant_info(doc: &Document, n: &Node, m: &mut Map<String, Value>) {
         }
         _ => None,
     };
+    if n.kind == NodeKind::Instance {
+        let values = crate::engine::instance_property_values(doc, n.id);
+        if !values.is_empty() {
+            m.insert("properties".into(), Value::Object(values));
+        }
+    }
     if let Some(c) = comp
         && let Some(set) = variants::set_of(doc, c)
     {
@@ -178,6 +184,11 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
                 && let Some(v) = doc.get(c).map(|c| c.props.name.clone())
             {
                 let _ = write!(out, " variant={{{v}}}");
+            }
+            let values = crate::engine::instance_property_values(doc, id);
+            if !values.is_empty() {
+                let s: Vec<String> = values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                let _ = write!(out, " props={{{}}}", s.join(", "));
             }
         }
         NodeKind::ComponentSet => {

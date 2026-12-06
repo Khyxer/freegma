@@ -151,6 +151,29 @@ props! {
     component_source: Option<crate::NodeId> = None,
     /// Inside instances (managed by Freegma): properties changed locally, which component updates won't overwrite.
     overridden: Vec<String> = Vec::new(),
+    /// Components and component sets: properties exposed to instances (managed via add_component_property).
+    component_properties: Vec<ComponentProperty> = Vec::new(),
+}
+
+/// A property a component exposes to its instances, bound to a layer by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ComponentProperty {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: ComponentPropertyKind,
+    /// Name of the layer (inside the component) the property controls.
+    pub layer: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ComponentPropertyKind {
+    /// The layer's text (`characters`).
+    Text,
+    /// Whether the layer is shown (`visible`).
+    Boolean,
+    /// Which component a nested instance uses (`component_id`).
+    InstanceSwap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

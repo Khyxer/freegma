@@ -172,6 +172,9 @@ pub struct CreateInstanceParams {
     /// For a COMPONENT_SET (or a variant): the variant to use, e.g. {"size": "lg"}. Defaults to the first variant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<std::collections::BTreeMap<String, String>>,
+    /// Component property values for the new instance, e.g. {"Label": "Comprar"}.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<serde_json::Map<String, Value>>,
     /// Name to refer to the instance as "$ref" later in the same request.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -193,6 +196,36 @@ pub struct SetVariantParams {
     pub ids: Vec<NodeRef>,
     /// Property values to switch to, e.g. {"state": "hover"}. Unspecified properties keep their value.
     pub properties: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddComponentPropertyParams {
+    /// Main component or component set (for variants).
+    pub component: NodeRef,
+    /// Property name shown on instances, e.g. "Label".
+    pub name: String,
+    /// TEXT (layer text), BOOLEAN (layer visibility) or INSTANCE_SWAP (nested instance's component).
+    #[serde(rename = "type")]
+    pub kind: fg_model::ComponentPropertyKind,
+    /// Name of the layer inside the component that the property controls.
+    pub layer: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveComponentPropertyParams {
+    pub component: NodeRef,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetComponentPropertiesParams {
+    /// Instances to change.
+    pub ids: Vec<NodeRef>,
+    /// Values by property name: text for TEXT, true/false for BOOLEAN, a component id for INSTANCE_SWAP.
+    pub properties: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -261,7 +294,8 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
             "properties": {"command": {"type": "string", "enum": [
                 "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
                 "group_nodes", "ungroup_nodes", "create_component", "create_instance", "detach_instance",
-                "reset_overrides", "combine_as_variants", "set_variant", "create_page",
+                "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
+                "remove_component_property", "set_component_properties", "create_page",
                 "set_current_page", "set_selection", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
             ]}},
             "required": ["command"]
@@ -290,6 +324,9 @@ pub enum Command {
     ResetOverrides(InstanceIdsParams),
     CombineAsVariants(CombineAsVariantsParams),
     SetVariant(SetVariantParams),
+    AddComponentProperty(AddComponentPropertyParams),
+    RemoveComponentProperty(RemoveComponentPropertyParams),
+    SetComponentProperties(SetComponentPropertiesParams),
     CreatePage(CreatePageParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
@@ -318,6 +355,9 @@ impl Command {
                 | Command::ResetOverrides(_)
                 | Command::CombineAsVariants(_)
                 | Command::SetVariant(_)
+                | Command::AddComponentProperty(_)
+                | Command::RemoveComponentProperty(_)
+                | Command::SetComponentProperties(_)
                 | Command::CreatePage(_)
                 | Command::Batch(_)
         )
@@ -342,6 +382,9 @@ impl Command {
             Command::ResetOverrides(_) => "reset_overrides",
             Command::CombineAsVariants(_) => "combine_as_variants",
             Command::SetVariant(_) => "set_variant",
+            Command::AddComponentProperty(_) => "add_component_property",
+            Command::RemoveComponentProperty(_) => "remove_component_property",
+            Command::SetComponentProperties(_) => "set_component_properties",
             Command::CreatePage(_) => "create_page",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",

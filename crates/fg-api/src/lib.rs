@@ -11,7 +11,7 @@ pub mod tree;
 pub mod variants;
 
 pub use commands::Command;
-pub use engine::{Activity, Engine, page_background};
+pub use engine::{Activity, Engine, instance_property_values, page_background};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -64,6 +64,7 @@ Components (reuse instead of copying)
 - Instances can't gain or lose layers: change the main component, hide a layer with "visible": false, or detach_instance.
 - Swap an instance to another component by updating its "component_id".
 - Variants: name components like "size=lg, state=hover" and combine_as_variants them into a COMPONENT_SET. create_instance accepts the set plus "variant": {"size": "lg"}; set_variant switches existing instances (overrides are kept). get_tree shows variant={...} on instances and options={...} on sets.
+- Component properties: add_component_property exposes a layer of a component (TEXT, BOOLEAN visibility, INSTANCE_SWAP for nested instances). Then set_component_properties (or create_instance "properties") on instances instead of editing their inner layers. Instances show props={...} in get_tree.
 
 Working efficiently
 - Start with get_document, then get_tree (compact text outline; only non-default properties are listed).
@@ -327,6 +328,52 @@ mod tests {
 
         let err = exec(&mut e, json!({"command": "set_variant", "ids": [inst], "properties": {"size": "xl"}})).unwrap_err().to_string();
         assert!(err.contains("available: md, lg") || err.contains("available: lg, md"), "{err}");
+    }
+
+    #[test]
+    fn component_properties_text_boolean_swap() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "COMPONENT", "name": "Star", "width": 16, "height": 16, "fills": ["#FFCD29"]},
+            {"type": "COMPONENT", "name": "Heart", "x": 40, "width": 16, "height": 16, "fills": ["#F24822"]},
+        ]})).unwrap();
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "COMPONENT", "ref": "card", "name": "Card", "y": 100, "width": 200, "height": 80,
+            "children": [
+                {"type": "INSTANCE", "name": "Icon", "component_id": "1:2"},
+                {"type": "TEXT", "name": "Title", "characters": "Título", "x": 24},
+                {"type": "RECTANGLE", "name": "Badge", "x": 180, "width": 12, "height": 12}
+            ]}]})).unwrap();
+        let card = e.document().find_by_name("Card").unwrap().to_string();
+        for (name, kind, layer) in [("Title", "TEXT", "Title"), ("Show badge", "BOOLEAN", "Badge"), ("Icon", "INSTANCE_SWAP", "Icon")] {
+            exec(&mut e, json!({"command": "add_component_property", "component": card, "name": name, "type": kind, "layer": layer})).unwrap();
+        }
+        let err = exec(&mut e, json!({"command": "add_component_property", "component": card, "name": "X", "type": "TEXT", "layer": "Badge"})).unwrap_err().to_string();
+        assert!(err.contains("TEXT layer"), "{err}");
+
+        let inst = exec(&mut e, json!({"command": "create_instance", "component": card, "x": 300,
+            "properties": {"Title": "Favoritos", "Show badge": false, "Icon": "1:3"}})).unwrap()["id"].as_str().unwrap().to_string();
+        let values = instance_property_values(e.document(), inst.parse().unwrap());
+        assert_eq!(values["Title"], "Favoritos");
+        assert_eq!(values["Show badge"], false);
+        assert_eq!(values["Icon"], "1:3");
+
+        // The swapped icon mirrors Heart (red), and follows Heart's changes.
+        let icon = e.document().node(inst.parse().unwrap()).unwrap().children[0];
+        assert_eq!(e.document().node(icon).unwrap().props.fills, e.document().node("1:3".parse().unwrap()).unwrap().props.fills);
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:3", "fills": ["#9747FF"]}]})).unwrap();
+        assert_eq!(e.document().node(icon).unwrap().props.fills[0], fg_model::Paint::solid("#9747FF".parse().unwrap()));
+
+        // Main component edits still propagate; property values stay.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": card, "corner_radius": 12}]})).unwrap();
+        let n = e.document().node(inst.parse().unwrap()).unwrap();
+        assert_eq!(n.props.corner_radius, 12.0);
+        let values = instance_property_values(e.document(), inst.parse().unwrap());
+        assert_eq!((values["Title"].as_str(), values["Show badge"].as_bool()), (Some("Favoritos"), Some(false)));
+
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        assert!(tree.as_str().unwrap().contains("props={"), "{tree}");
+        let err = exec(&mut e, json!({"command": "set_component_properties", "ids": [inst], "properties": {"Nope": 1}})).unwrap_err().to_string();
+        assert!(err.contains("available: Title, Show badge, Icon"), "{err}");
     }
 
     #[test]

@@ -1347,6 +1347,13 @@ impl Editor {
                         TextFieldEvent::Commit(v) if k == "asset_search" => {
                             this.asset_query = v.clone();
                         }
+                        TextFieldEvent::Commit(v) if k.starts_with("cprop:") => {
+                            let name = k.trim_start_matches("cprop:").to_string();
+                            let ids: Vec<String> = this.engine.borrow().selection().iter().map(|s| s.to_string()).collect();
+                            let mut props = serde_json::Map::new();
+                            props.insert(name, v.clone().into());
+                            this.run(json!({"command": "set_component_properties", "ids": ids, "properties": props}), cx);
+                        }
                         TextFieldEvent::Commit(v) => this.apply_field(&k, v.trim(), cx),
                         TextFieldEvent::Cancel => {}
                     }

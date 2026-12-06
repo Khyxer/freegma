@@ -280,6 +280,13 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
         let id = instantiate(tx, comp, parent, index)?;
         let mut patch = spec.props.clone();
         patch.component_id = None;
+        // Properties given at creation are local choices: keep them as overrides.
+        if let Value::Object(m) = serde_json::to_value(&patch).expect("serializable") {
+            let keys: Vec<String> = m.keys().filter(|k| !ROOT_OWN.contains(&k.as_str())).cloned().collect();
+            if !keys.is_empty() {
+                patch.overridden = Some(keys);
+            }
+        }
         if !patch.is_empty() {
             tx.apply(Op::Set { id, patch: Box::new(patch) })?;
         }
@@ -525,7 +532,41 @@ fn instantiate(tx: &mut Tx, comp: NodeId, parent: NodeId, index: usize) -> Resul
     Ok(id)
 }
 
-const NEVER_SYNCED: &[&str] = &["component_id", "component_source", "overridden"];
+const NEVER_SYNCED: &[&str] = &["component_id", "component_source", "overridden", "component_properties"];
+
+/// Where a component's exposed properties are defined: its set, if it's a variant.
+pub(crate) fn property_owner(doc: &Document, comp: NodeId) -> NodeId {
+    crate::variants::set_of(doc, comp).unwrap_or(comp)
+}
+
+/// First layer named `name` below `root`.
+pub(crate) fn find_layer(doc: &Document, root: NodeId, name: &str) -> Option<NodeId> {
+    doc.descendants(root).into_iter().skip(1).find(|id| doc.get(*id).is_some_and(|n| n.props.name == name))
+}
+
+/// Property definitions that apply to an instance.
+pub(crate) fn instance_property_defs(doc: &Document, inst: NodeId) -> Vec<fg_model::ComponentProperty> {
+    doc.get(inst)
+        .and_then(|n| n.props.component_id)
+        .and_then(|c| doc.get(property_owner(doc, c)))
+        .map(|o| o.props.component_properties.clone())
+        .unwrap_or_default()
+}
+
+/// Current property values of an instance, read from the bound layers.
+pub fn instance_property_values(doc: &Document, inst: NodeId) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for def in instance_property_defs(doc, inst) {
+        let Some(layer) = find_layer(doc, inst, &def.layer).and_then(|l| doc.get(l)) else { continue };
+        let v = match def.kind {
+            fg_model::ComponentPropertyKind::Text => Value::from(layer.props.characters.clone()),
+            fg_model::ComponentPropertyKind::Boolean => Value::from(layer.props.visible),
+            fg_model::ComponentPropertyKind::InstanceSwap => layer.props.component_id.map_or(Value::Null, |c| c.to_string().into()),
+        };
+        out.insert(def.name, v);
+    }
+    out
+}
 /// The instance root keeps its own placement.
 const ROOT_OWN: &[&str] = &["x", "y", "rotation", "layout_positioning", "layout_sizing_horizontal", "layout_sizing_vertical"];
 
@@ -549,8 +590,10 @@ fn sync_props(tx: &mut Tx, target: NodeId, src: NodeId, root: bool) -> Result<()
     let mut patch = serde_json::Map::new();
     // Auto-sized text measures itself (its content may be overridden).
     let auto_text = t.kind == NodeKind::Text && sn.props.text_auto_resize != fg_model::TextAutoResize::None;
+    // A nested instance keeps its layer name when swapped (properties bind to it by name).
+    let nested_root = root && enclosing_instance(tx.doc, target).is_some();
     for (k, v) in smap {
-        if NEVER_SYNCED.contains(&k.as_str()) || (root && ROOT_OWN.contains(&k.as_str())) || t.props.overridden.contains(&k) {
+        if NEVER_SYNCED.contains(&k.as_str()) || (root && ROOT_OWN.contains(&k.as_str())) || t.props.overridden.contains(&k) || (nested_root && k == "name") {
             continue;
         }
         if auto_text && (k == "width" && sn.props.text_auto_resize == fg_model::TextAutoResize::WidthAndHeight || k == "height") {
@@ -562,6 +605,7 @@ fn sync_props(tx: &mut Tx, target: NodeId, src: NodeId, root: bool) -> Result<()
     }
     // Instances of variants are named after their set (like Figma).
     if root
+        && !nested_root
         && !t.props.overridden.iter().any(|k| k == "name")
         && let Some(set) = crate::variants::set_of(tx.doc, src)
     {
@@ -619,6 +663,15 @@ fn sync_children(tx: &mut Tx, target: NodeId, src: NodeId) -> Result<(), ApiErro
     }
     for (i, s) in s_children.iter().enumerate() {
         match map.get(s).copied() {
+            Some(c) if tx.doc.get(c).is_some_and(|n| n.kind == NodeKind::Instance && n.props.overridden.iter().any(|k| k == "component_id")) => {
+                // Swapped nested instance: mirrors its new component, not the outer one.
+                sync_instance(tx, c)?;
+                let pos = tx.doc.node(target)?.children.iter().position(|x| *x == c);
+                if pos != Some(i) {
+                    let inv = tx.doc.apply(&Op::Move { id: c, parent: target, index: i })?;
+                    tx.revert.push(inv);
+                }
+            }
             Some(c) => {
                 sync_props(tx, c, *s, false)?;
                 sync_children(tx, c, *s)?;
@@ -684,7 +737,10 @@ fn sync_instances(tx: &mut Tx) -> Result<(), ApiError> {
             .descendants(NodeId::ROOT)
             .into_iter()
             .filter(|i| tx.doc.get(*i).is_some_and(|n| n.kind == NodeKind::Instance && n.props.component_id == Some(comp)))
-            .filter(|i| enclosing_instance(tx.doc, *i).is_none())
+            .filter(|i| {
+                enclosing_instance(tx.doc, *i).is_none()
+                    || tx.doc.get(*i).is_some_and(|n| n.props.overridden.iter().any(|k| k == "component_id"))
+            })
             .collect();
         for inst in instances {
             sync_instance(tx, inst)?;
@@ -1011,8 +1067,13 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 let mut patch = u.props;
                 let node = tx.doc.node(id)?;
                 let is_inst_root = node.kind == NodeKind::Instance && enclosing_instance(tx.doc, id).is_none();
-                if patch.component_id.is_some() && !is_inst_root {
+                if patch.component_id.is_some() && node.kind != NodeKind::Instance {
                     return Err(ApiError::Invalid("component_id can only be changed on an instance (to swap it)".into()));
+                }
+                if let Some(Some(c)) = patch.component_id
+                    && tx.doc.get(c).is_none_or(|c| c.kind != NodeKind::Component)
+                {
+                    return Err(ApiError::Invalid(format!("{c} is not a COMPONENT")));
                 }
                 if node.kind == NodeKind::Instance || enclosing_instance(tx.doc, id).is_some() {
                     // Local edits inside instances become overrides.
@@ -1204,6 +1265,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             if let Some(r) = &p.reference {
                 tx.refs.insert(r.trim_start_matches('$').to_string(), id);
             }
+            if let Some(props) = p.properties {
+                run(tx, Command::SetComponentProperties(SetComponentPropertiesParams { ids: vec![id.to_string()], properties: props }))?;
+            }
             json!({"id": id.to_string(), "tree": tree::tree_text(tx.doc, id, None)})
         }
         Command::DetachInstance(p) => {
@@ -1313,6 +1377,71 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 out.push(json!({"id": id.to_string(), "component_id": target.to_string(), "variant": tx.doc.node(target)?.props.name}));
             }
             json!({"updated": out})
+        }
+        Command::AddComponentProperty(p) => {
+            use fg_model::ComponentPropertyKind as K;
+            let owner = tx.resolve(&p.component)?;
+            let o = tx.doc.node(owner)?.clone();
+            let probe = match o.kind {
+                NodeKind::Component => owner,
+                NodeKind::ComponentSet => *o.children.first().ok_or_else(|| ApiError::Invalid("empty component set".into()))?,
+                k => return Err(ApiError::Invalid(format!("{owner} is a {k}; properties go on a COMPONENT or COMPONENT_SET"))),
+            };
+            if crate::variants::set_of(tx.doc, owner).is_some() {
+                return Err(ApiError::Invalid(format!("{owner} is a variant; add properties to its COMPONENT_SET")));
+            }
+            let layer = find_layer(tx.doc, probe, &p.layer).ok_or_else(|| ApiError::Invalid(format!("no layer named '{}' in {probe}", p.layer)))?;
+            let lk = tx.doc.node(layer)?.kind;
+            match p.kind {
+                K::Text if lk != NodeKind::Text => return Err(ApiError::Invalid(format!("'{}' is a {lk}; TEXT properties need a TEXT layer", p.layer))),
+                K::InstanceSwap if lk != NodeKind::Instance => return Err(ApiError::Invalid(format!("'{}' is a {lk}; INSTANCE_SWAP properties need a nested INSTANCE", p.layer))),
+                _ => {}
+            }
+            let mut defs = o.props.component_properties.clone();
+            if defs.iter().any(|d| d.name == p.name) {
+                return Err(ApiError::Invalid(format!("property '{}' already exists", p.name)));
+            }
+            defs.push(fg_model::ComponentProperty { name: p.name.clone(), kind: p.kind, layer: p.layer.clone() });
+            tx.apply(Op::Set { id: owner, patch: Box::new(PropsPatch { component_properties: Some(defs), ..Default::default() }) })?;
+            json!({"added": p.name})
+        }
+        Command::RemoveComponentProperty(p) => {
+            let owner = tx.resolve(&p.component)?;
+            let mut defs = tx.doc.node(owner)?.props.component_properties.clone();
+            let before = defs.len();
+            defs.retain(|d| d.name != p.name);
+            if defs.len() == before {
+                return Err(ApiError::Invalid(format!("no property named '{}'", p.name)));
+            }
+            tx.apply(Op::Set { id: owner, patch: Box::new(PropsPatch { component_properties: Some(defs), ..Default::default() }) })?;
+            json!({"removed": p.name})
+        }
+        Command::SetComponentProperties(p) => {
+            use fg_model::ComponentPropertyKind as K;
+            let mut updates = vec![];
+            for r in &p.ids {
+                let inst = tx.resolve(r)?;
+                if tx.doc.node(inst)?.kind != NodeKind::Instance {
+                    return Err(ApiError::Invalid(format!("{inst} is not an instance")));
+                }
+                let defs = instance_property_defs(tx.doc, inst);
+                for (name, value) in &p.properties {
+                    let Some(def) = defs.iter().find(|d| &d.name == name) else {
+                        let names: Vec<_> = defs.iter().map(|d| d.name.clone()).collect();
+                        return Err(ApiError::Invalid(format!("{inst} has no property '{name}'; available: {}", if names.is_empty() { "none".into() } else { names.join(", ") })));
+                    };
+                    let layer = find_layer(tx.doc, inst, &def.layer).ok_or_else(|| ApiError::Invalid(format!("layer '{}' not found in {inst}", def.layer)))?;
+                    let mut u = json!({"id": layer.to_string()});
+                    match (def.kind, value) {
+                        (K::Text, Value::String(s)) => u["characters"] = s.clone().into(),
+                        (K::Boolean, Value::Bool(b)) => u["visible"] = (*b).into(),
+                        (K::InstanceSwap, Value::String(s)) => u["component_id"] = tx.resolve(s)?.to_string().into(),
+                        (k, v) => return Err(ApiError::Invalid(format!("'{name}' is a {k:?} property; got {v}"))),
+                    }
+                    updates.push(serde_json::from_value::<UpdateSpec>(u).expect("valid update"));
+                }
+            }
+            run(tx, Command::UpdateNodes(UpdateNodesParams { updates }))?
         }
         Command::ResetOverrides(p) => {
             let mut n = 0;

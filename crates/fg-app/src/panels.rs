@@ -470,6 +470,141 @@ impl Editor {
         }
     }
 
+    /// Exposed component properties: values on instances, definitions on
+    /// components/sets, and "expose" actions for layers inside a component.
+    fn component_properties_section(&mut self, n: &Node, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        use fg_model::ComponentPropertyKind as K;
+        let id = n.id;
+        match n.kind {
+            NodeKind::Instance => {
+                let (defs, values, swap_options) = {
+                    let e = self.engine.borrow();
+                    let doc = e.document();
+                    let defs = doc
+                        .get(id)
+                        .and_then(|i| i.props.component_id)
+                        .and_then(|c| doc.get(fg_api::variants::set_of(doc, c).unwrap_or(c)))
+                        .map(|o| o.props.component_properties.clone())
+                        .unwrap_or_default();
+                    let opts: Vec<(NodeId, String)> = crate::assets::list_assets(doc)
+                        .into_iter()
+                        .filter(|a| a.1 == NodeKind::Component)
+                        .map(|a| (a.0, a.2))
+                        .take(8)
+                        .collect();
+                    (defs, fg_api::instance_property_values(doc, id), opts)
+                };
+                if defs.is_empty() {
+                    return div();
+                }
+                let mut s = section().child(header("Properties"));
+                for def in defs {
+                    let value = values.get(&def.name).cloned().unwrap_or_default();
+                    let name = def.name.clone();
+                    let control: AnyElement = match def.kind {
+                        K::Text => {
+                            let f = self.field(&format!("cprop:{name}"), value.as_str().unwrap_or("").to_string(), window, cx);
+                            div().flex_1().child(f).into_any_element()
+                        }
+                        K::Boolean => {
+                            let on = value.as_bool().unwrap_or(true);
+                            let n2 = name.clone();
+                            toggle(SharedString::from(format!("cprop-b-{name}")), if on { "On" } else { "Off" }, on)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut props = serde_json::Map::new();
+                                    props.insert(n2.clone(), (!on).into());
+                                    this.run(json!({"command": "set_component_properties", "ids": [id.to_string()], "properties": props}), cx);
+                                }))
+                                .into_any_element()
+                        }
+                        K::InstanceSwap => {
+                            let current = value.as_str().unwrap_or("").to_string();
+                            let mut row = div().flex().flex_wrap().gap(px(2.)).flex_1();
+                            for (cid, cname) in &swap_options {
+                                let (n2, cid) = (name.clone(), *cid);
+                                row = row.child(
+                                    toggle(SharedString::from(format!("cprop-s-{name}-{cid}")), "", current == cid.to_string())
+                                        .child(cname.clone())
+                                        .px(px(6.))
+                                        .flex_none()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut props = serde_json::Map::new();
+                                            props.insert(n2.clone(), cid.to_string().into());
+                                            this.run(json!({"command": "set_component_properties", "ids": [id.to_string()], "properties": props}), cx);
+                                        })),
+                                );
+                            }
+                            row.into_any_element()
+                        }
+                    };
+                    s = s.child(div().flex().items_center().gap(px(6.)).child(div().w(px(64.)).flex_none().truncate().text_color(rgb(TEXT_MUTED)).child(name)).child(control));
+                }
+                s
+            }
+            NodeKind::Component | NodeKind::ComponentSet if fg_api::variants::set_of(self.engine.borrow().document(), id).is_none() => {
+                let defs = n.props.component_properties.clone();
+                if defs.is_empty() {
+                    return div();
+                }
+                let mut s = section().child(header("Properties"));
+                for def in defs {
+                    let name = def.name.clone();
+                    s = s.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().flex_1().truncate().text_color(rgb(TEXT)).child(def.name.clone()))
+                            .child(div().text_color(rgb(TEXT_MUTED)).child(format!("{:?} · {}", def.kind, def.layer)))
+                            .child(icon_button(SharedString::from(format!("cprop-rm-{name}")), "−").on_click(cx.listener(move |this, _, _, cx| {
+                                this.run(json!({"command": "remove_component_property", "component": id.to_string(), "name": name.clone()}), cx);
+                            }))),
+                    );
+                }
+                s
+            }
+            _ => {
+                // A layer inside a main component (not in an instance) can be exposed.
+                let owner = {
+                    let e = self.engine.borrow();
+                    let doc = e.document();
+                    let mut cur = n.parent;
+                    let mut found = None;
+                    while let Some(p) = cur {
+                        match doc.get(p) {
+                            Some(pn) if pn.kind == NodeKind::Instance => break,
+                            Some(pn) if pn.kind == NodeKind::Component => {
+                                found = Some(fg_api::variants::set_of(doc, p).unwrap_or(p));
+                                break;
+                            }
+                            Some(pn) => cur = pn.parent,
+                            None => break,
+                        }
+                    }
+                    found
+                };
+                let Some(owner) = owner else { return div() };
+                let layer = n.props.name.clone();
+                let mut row = div().flex().gap(px(2.));
+                let mut kinds = vec![("Visibility", "BOOLEAN")];
+                if n.kind == NodeKind::Text {
+                    kinds.insert(0, ("Text", "TEXT"));
+                }
+                if n.kind == NodeKind::Instance {
+                    kinds.push(("Swap", "INSTANCE_SWAP"));
+                }
+                for (label, kind) in kinds {
+                    let layer = layer.clone();
+                    row = row.child(toggle(SharedString::from(format!("expose-{kind}")), label, false).on_click(cx.listener(move |this, _, _, cx| {
+                        let name = if kind == "BOOLEAN" { format!("Show {}", layer.to_lowercase()) } else { layer.clone() };
+                        this.run(json!({"command": "add_component_property", "component": owner.to_string(), "name": name, "type": kind, "layer": layer.clone()}), cx);
+                    })));
+                }
+                section().child(header("Expose as property")).child(row)
+            }
+        }
+    }
+
     fn instance_actions(&mut self, n: &Node, cx: &mut Context<Self>) -> gpui::Div {
         let id = n.id;
         let (main, count) = this_doc_main(self, n);
@@ -642,6 +777,7 @@ impl Editor {
                 }
                 panel = panel.child(layer);
                 panel = panel.child(self.component_section(n, cx));
+                panel = panel.child(self.component_properties_section(n, window, cx));
                 panel = panel.child(self.auto_layout_section(n, window, cx));
 
                 if n.kind == NodeKind::Text {
