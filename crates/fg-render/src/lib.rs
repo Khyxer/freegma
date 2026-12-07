@@ -13,6 +13,12 @@ pub mod text;
 use fg_model::Document;
 pub use vello_cpu::peniko::Fill;
 
+/// Winding number of `path` around a point (for hit-testing outlines).
+pub fn kurbo_winding(path: &vello_cpu::kurbo::BezPath, (x, y): (f64, f64)) -> i32 {
+    use vello_cpu::kurbo::Shape;
+    path.winding(vello_cpu::kurbo::Point::new(x, y))
+}
+
 /// Maps page coordinates to pixels: `screen = page * zoom + pan`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {

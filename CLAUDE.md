@@ -360,7 +360,7 @@ Deuda conocida:
   pueden salirse del box (como Figma); el texto dentro de una booleana se ignora (faltan contornos de glifos); seleccionar en el canvas
   elige la booleana o sus hijos por box.
 - Máscaras: solo de contorno (Figma por defecto usa alfa); una máscara directamente en la página
-  no recorta (usar un grupo); el hit-testing no respeta la máscara; la máscara de un grupo/texto
+  no recorta (usar un grupo); la máscara de un grupo/texto
   usa su box.
 - Pluma: sin probar a mano todavía (no hay inyección de mouse); al continuar un path solo se ve la
   vista previa de la pluma (no el resto del vector); sin indicación de extremos continuables; no se

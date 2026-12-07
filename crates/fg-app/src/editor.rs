@@ -368,6 +368,7 @@ impl Editor {
 
     // ---- Hit testing ------------------------------------------------------------
 
+
     /// Top-most layer under a page point. `deep` returns the innermost layer
     /// instead of the top-level one (Ctrl+click / double-click, like Figma).
     ///
@@ -386,7 +387,10 @@ impl Editor {
             let inside = n.local_rect().contains(local);
             let clips = n.kind.is_frame_like() && n.props.clips_content;
             if (deep || n.kind == NodeKind::Group) && (inside || !clips) {
-                for c in n.children.iter().rev() {
+                for (i, c) in n.children.iter().enumerate().rev() {
+                    if masked_out(doc, &n.children, i, p) {
+                        continue;
+                    }
                     if let Some(h) = hit(doc, *c, p, deep) {
                         return Some(if deep { h } else { id });
                     }
@@ -407,7 +411,13 @@ impl Editor {
             if !inside && n.props.clips_content {
                 return None;
             }
-            n.children.iter().rev().find_map(|cc| hit(doc, *cc, p, false)).or_else(|| (inside && n.children.is_empty()).then_some(*c))
+            n.children
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(i, _)| !masked_out(doc, &n.children, *i, p))
+                .find_map(|(_, cc)| hit(doc, *cc, p, false))
+                .or_else(|| (inside && n.children.is_empty()).then_some(*c))
         })
     }
 
@@ -2394,4 +2404,16 @@ mod tests {
 /// Top-level containers whose children are picked directly by a click.
 fn see_through(n: &fg_model::Node) -> bool {
     matches!(n.kind, NodeKind::Frame | NodeKind::Component | NodeKind::ComponentSet)
+}
+
+/// Whether `siblings[index]` is clipped away at page point `p` by a mask
+/// below it (the nearest visible `is_mask` sibling, as the renderer does).
+fn masked_out(doc: &Document, siblings: &[NodeId], index: usize, p: KPoint) -> bool {
+    let Some(mask) = siblings[..index].iter().rev().filter_map(|m| doc.get(*m)).find(|m| m.props.is_mask && m.props.visible) else {
+        return false;
+    };
+    let local = doc.page_transform(mask.id).inverse() * p;
+    let (path, rule) = fg_render::cpu::outline(doc, mask, 0.0);
+    let w = fg_render::kurbo_winding(&path, (local.x, local.y));
+    if rule == fg_render::Fill::EvenOdd { w % 2 == 0 } else { w == 0 }
 }
