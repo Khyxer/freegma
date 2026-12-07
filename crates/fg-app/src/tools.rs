@@ -7,11 +7,12 @@ pub enum Tool {
     Rectangle,
     Ellipse,
     Text,
+    Pen,
     Hand,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [Tool::Move, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Text, Tool::Hand];
+    pub const ALL: [Tool; 7] = [Tool::Move, Tool::Frame, Tool::Rectangle, Tool::Ellipse, Tool::Pen, Tool::Text, Tool::Hand];
 
     pub fn from_key(key: &str) -> Option<Tool> {
         Some(match key {
@@ -20,6 +21,7 @@ impl Tool {
             "r" => Tool::Rectangle,
             "o" => Tool::Ellipse,
             "t" => Tool::Text,
+            "p" => Tool::Pen,
             "h" => Tool::Hand,
             _ => return None,
         })
@@ -32,6 +34,7 @@ impl Tool {
             Tool::Rectangle => "Rectangle (R)",
             Tool::Ellipse => "Ellipse (O)",
             Tool::Text => "Text (T)",
+            Tool::Pen => "Pen (P)",
             Tool::Hand => "Hand (H)",
         }
     }
@@ -53,6 +56,7 @@ impl Tool {
             Tool::Rectangle => ICON_RECT,
             Tool::Ellipse => ICON_ELLIPSE,
             Tool::Text => ICON_TEXT,
+            Tool::Pen => ICON_PEN,
             Tool::Hand => ICON_HAND,
         }
     }
@@ -63,6 +67,7 @@ const ICON_FRAME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const ICON_RECT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4.8" y="4.8" width="14.4" height="14.4" rx="1" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
 const ICON_ELLIPSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.3" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
 const ICON_TEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 7V5h13v2M12 5v14M9 19h6" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
+const ICON_PEN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3.5 17.5 12 14 19.5h-4L6.5 12z" stroke="black" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path d="M12 3.5v7.2" stroke="black" stroke-width="1.5"/><circle cx="12" cy="12" r="1.5" fill="black"/><path d="M9.5 19.5h5v1.5h-5z" fill="black"/></svg>"#;
 const ICON_HAND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 12.5V7a1.4 1.4 0 0 1 2.8 0v4.5M11.3 11V5.4a1.4 1.4 0 0 1 2.8 0V11M14.1 11V7a1.4 1.4 0 0 1 2.8 0v6.8a6 6 0 0 1-6 6h-.6a5.6 5.6 0 0 1-4.4-2.1l-2.4-3a1.4 1.4 0 0 1 2.1-1.9l1.9 1.8v-2.1" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 pub const ICON_EYE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.8 12s3.4-6 9.2-6 9.2 6 9.2 6-3.4 6-9.2 6-9.2-6-9.2-6z" stroke="black" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" stroke="black" stroke-width="1.5" fill="none"/></svg>"#;

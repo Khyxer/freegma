@@ -532,3 +532,59 @@ pub fn paint_frame_labels(labels: &[(kurbo::Point, String, u32)], camera: &Camer
         }
     });
 }
+
+/// Pen tool preview: the path so far (page coordinates), its anchors and the
+/// handle lines of smooth points.
+pub fn paint_pen(path: &kurbo::BezPath, anchors: &[kurbo::Point], handles: &[(kurbo::Point, kurbo::Point)], camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
+    let to_screen = |p: kurbo::Point| {
+        let (x, y) = camera.page_to_screen(p.x, p.y);
+        point(bounds.origin.x + px(x as f32), bounds.origin.y + px(y as f32))
+    };
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        let mut pb = PathBuilder::stroke(px(1.5));
+        let mut any = false;
+        for el in path.elements() {
+            match *el {
+                kurbo::PathEl::MoveTo(p) => pb.move_to(to_screen(p)),
+                kurbo::PathEl::LineTo(p) => {
+                    pb.line_to(to_screen(p));
+                    any = true;
+                }
+                kurbo::PathEl::QuadTo(a, p) => {
+                    pb.curve_to(to_screen(p), to_screen(a));
+                    any = true;
+                }
+                kurbo::PathEl::CurveTo(a, b, p) => {
+                    pb.cubic_bezier_to(to_screen(p), to_screen(a), to_screen(b));
+                    any = true;
+                }
+                kurbo::PathEl::ClosePath => pb.close(),
+            }
+        }
+        if any && let Ok(p) = pb.build() {
+            window.paint_path(p, rgb(crate::theme::ACCENT));
+        }
+        for (a, b) in handles {
+            let mut pb = PathBuilder::stroke(px(1.));
+            pb.move_to(to_screen(*a));
+            pb.line_to(to_screen(*b));
+            if let Ok(p) = pb.build() {
+                window.paint_path(p, rgb(crate::theme::ACCENT));
+            }
+            for end in [*a, *b] {
+                let c = to_screen(end);
+                window.paint_quad(gpui::fill(Bounds::new(point(c.x - px(2.5), c.y - px(2.5)), size(px(5.), px(5.))), rgb(crate::theme::ACCENT)).corner_radii(px(2.5)));
+            }
+        }
+        for (i, a) in anchors.iter().enumerate() {
+            let c = to_screen(*a);
+            let fill = if i == 0 { rgb(crate::theme::ACCENT) } else { rgb(0xffffff) };
+            window.paint_quad(
+                gpui::fill(Bounds::new(point(c.x - px(3.5), c.y - px(3.5)), size(px(7.), px(7.))), fill)
+                    .border_widths(px(1.))
+                    .border_color(rgb(crate::theme::ACCENT))
+                    .corner_radii(px(3.5)),
+            );
+        }
+    });
+}

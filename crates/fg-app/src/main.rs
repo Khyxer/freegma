@@ -16,6 +16,7 @@ mod editor;
 mod image_import;
 mod live;
 mod panels;
+mod pen;
 mod snap;
 mod style_panel;
 mod text_edit;

@@ -73,6 +73,8 @@ pub struct Editor {
     page_was_empty: bool,
     /// Left panel tab and assets state.
     pub(crate) assets_tab_open: bool,
+    /// Path being drawn with the pen tool.
+    pub(crate) pen: Option<crate::pen::Pen>,
     /// Open dropdown menu (by key), and the last one closed by clicking outside it.
     pub(crate) open_menu: Option<String>,
     pub(crate) menu_closed: Option<(String, Instant)>,
@@ -143,6 +145,7 @@ impl Editor {
             page_was_empty: false,
             // FG_LEFT_TAB=assets opens the assets tab at startup (handy for demos/tests).
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
+            pen: None,
             open_menu: None,
             menu_closed: None,
             asset_query: String::new(),
@@ -469,6 +472,12 @@ impl Editor {
         let ctrl = m.control || m.platform;
         let key = ev.keystroke.key.as_str();
         let sel: Vec<String> = self.engine.borrow().selection().iter().map(|s| s.to_string()).collect();
+        if self.pen.is_some() && matches!(key, "enter" | "escape") {
+            self.finish_pen(cx);
+            self.set_tool(Tool::Move);
+            cx.notify();
+            return;
+        }
         match key {
             "z" if ctrl && m.shift => {
                 self.run(json!({"command": "redo"}), cx);
@@ -582,7 +591,7 @@ impl Editor {
                 self.cursor = CursorStyle::OpenHand;
             }
             k if !ctrl => match Tool::from_key(k) {
-                Some(t) => self.set_tool(t),
+                Some(t) => self.switch_tool(t, cx),
                 None => return,
             },
             _ => return,
@@ -721,6 +730,33 @@ impl Editor {
         self.camera.set(c);
     }
 
+    /// Tool change from the user: finishes a path being drawn first.
+    pub(crate) fn switch_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if tool != Tool::Pen {
+            self.finish_pen(cx);
+        }
+        self.set_tool(tool);
+    }
+
+    /// Turns the pen path into a VECTOR layer inside the frame under its first
+    /// point (or drops it if it has fewer than two points).
+    pub(crate) fn finish_pen(&mut self, cx: &mut Context<Self>) {
+        let Some(pen) = self.pen.take() else { return };
+        if !pen.can_finish() {
+            cx.notify();
+            return;
+        }
+        let first = pen.anchors[0].p;
+        let parent = self.frame_at(first);
+        let to_local = self.engine.borrow().document().page_transform(parent).inverse();
+        let data = fg_model::path_to_svg(&(to_local * pen.path(None)));
+        let r = self.run(json!({"command": "create_nodes", "parent": parent.to_string(),
+            "nodes": [{"type": "VECTOR", "vector_paths": [{"data": data}]}]}), cx);
+        if let Some(id) = created_id(&r) {
+            self.engine.borrow_mut().select(vec![id]);
+        }
+    }
+
     pub(crate) fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.cursor = match tool {
@@ -779,6 +815,15 @@ impl Editor {
         window.focus(&self.focus, cx);
 
         match self.tool {
+            Tool::Pen => {
+                let pen = self.pen.get_or_insert_with(Default::default);
+                let p = if ev.modifiers.shift { pen.constrain_point(p) } else { p };
+                let zoom = self.camera.get().zoom;
+                let near_first = pen.anchors.first().is_some_and(|a| (a.p - p).hypot() * zoom <= HANDLE_HIT * 1.5);
+                pen.press(p, near_first);
+                self.engine.borrow_mut().select(vec![]);
+                cx.notify();
+            }
             Tool::Frame | Tool::Rectangle | Tool::Ellipse => {
                 let parent = self.frame_at(p);
                 let local = self.engine.borrow().document().page_transform(parent).inverse() * p;
@@ -927,6 +972,14 @@ impl Editor {
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let p = self.page_point(ev.position);
         let shift = ev.modifiers.shift;
+        if self.drag.is_none()
+            && let Some(pen) = &mut self.pen
+        {
+            let target = if shift && !pen.dragging { pen.constrain_point(p) } else { p };
+            pen.moved(target, shift);
+            cx.notify();
+            return;
+        }
         match self.drag.take() {
             Some(Drag::Pan { last }) => {
                 let mut c = self.camera.get();
@@ -1058,6 +1111,17 @@ impl Editor {
 
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.guides.clear();
+        if self.drag.is_none()
+            && let Some(pen) = &mut self.pen
+            && pen.dragging
+        {
+            if pen.release() {
+                self.finish_pen(cx);
+                self.set_tool(Tool::Move);
+            }
+            cx.notify();
+            return;
+        }
         match self.drag.take() {
             Some(Drag::Reorder { parent, ids, index: Some(index), gesture }) => {
                 // Flow index (among siblings that stay) → index in the children list.
@@ -1261,6 +1325,16 @@ impl Editor {
         if animating {
             self.wake_after(Duration::from_millis(250), cx);
         }
+        let pen_preview = self.pen.as_ref().map(|pen| {
+            let path = pen.path(if pen.dragging { None } else { pen.hover });
+            let anchors: Vec<KPoint> = pen.anchors.iter().map(|a| a.p).collect();
+            let handles: Vec<(KPoint, KPoint)> = pen
+                .anchors
+                .iter()
+                .filter_map(|a| Some((a.handle_in?, a.handle_out?)))
+                .collect();
+            (path, anchors, handles)
+        });
         let guides = self.guides.clone();
         let engine = self.engine.clone();
         let camera = self.camera.get();
@@ -1290,6 +1364,9 @@ impl Editor {
                 canvas::paint_frame_labels(&labels, &camera, bounds, window, cx);
                 canvas::paint_guides(&guides, &camera, bounds, window);
                 canvas::paint_handles(&handles, marquee, size_label.as_ref(), &camera, bounds, window, cx);
+                if let Some((path, anchors, pen_handles)) = &pen_preview {
+                    canvas::paint_pen(path, anchors, pen_handles, &camera, bounds, window);
+                }
                 if let Some(edit) = &text_edit {
                     let focus = edit.read(cx).focus.clone();
                     window.handle_input(&focus, ElementInputHandler::new(bounds, edit.clone()), cx);

@@ -119,11 +119,13 @@ Hecho:
 - gradientes (lineal, radial, angular, diamante; `gradient_transform` como Figma), efectos
   (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns;
 - nodo VECTOR (paths SVG, normalización box/paths), stroke cap/join/guiones;
+- herramienta pluma (P): lógica pura en `fg-app/src/pen.rs` (testeada), vista previa en
+  `canvas::paint_pen`; al terminar crea un VECTOR con `create_nodes` en el frame del primer punto;
 - imágenes: `.fgm` zip, fills de imagen (FILL/FIT/CROP/TILE), `create_image`/`add_image`,
   arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
 
 Pendiente (orden propuesto):
-1. Herramienta pluma (en curso), booleanas, máscaras; luego edición de puntos de vectores.
+1. Booleanas y máscaras (en curso); luego edición de puntos de vectores (doble clic en un VECTOR).
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
@@ -141,6 +143,8 @@ Deuda conocida:
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
 - Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
+- Pluma: sin probar a mano todavía (no hay inyección de mouse); no hace snapping a otros
+  objetos; no continúa paths existentes ni permite romper la simetría de handles (Alt).
 - Vectores: se re-parsean los paths en cada render (cachear si pesa); con varios paths se usa
   la regla de relleno del primero; `spread` de sombras no aplica a vectores; no hay redes
   vectoriales (vertices/segments) ni edición de puntos todavía.

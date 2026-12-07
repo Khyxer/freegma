@@ -846,7 +846,7 @@ impl Editor {
                 .when(!active, |d| d.hover(|s| s.bg(rgb(BG_HOVER))))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.stop_text_edit(window, cx);
-                    this.set_tool(t);
+                    this.switch_tool(t, cx);
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }))
