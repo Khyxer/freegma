@@ -144,6 +144,18 @@ windows), so the app intentionally doesn't render then.
   set summary with "Add variant", "Combine as variants" for multi-selected components, and
   truncated layer names.
 
+## Assets panel and component properties
+
+- Assets tab (Alt+2) lists components and sets from every page, with thumbnails from our
+  renderer (re-rendered only when their subtree changed) and search. Click places an instance
+  at the view center; drag drops it at the cursor (inside the frame under it).
+- Component properties (`component_properties` on a COMPONENT or COMPONENT_SET): TEXT (layer
+  text), BOOLEAN (layer visibility), INSTANCE_SWAP (nested instance's component), bound to
+  layers by name. Values on instances are plain overrides of the bound layers. API/MCP:
+  `add_component_property`, `remove_component_property`, `set_component_properties`,
+  `create_instance {properties}`. get_tree shows `props={…}`.
+- Swapped nested instances sync from their new component and keep their layer name.
+
 ## Next
 
 - Distance labels while moving; wrap in auto layout frames; min/max sizes.
