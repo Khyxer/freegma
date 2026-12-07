@@ -650,6 +650,7 @@ impl Editor {
             }
         }
 
+        panel = panel.child(self.code_section(cx));
         panel = panel.child(self.export_section(cx));
         if !activity.is_empty() {
             let mut s = section().child(header("Activity"));

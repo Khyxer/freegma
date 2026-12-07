@@ -4,6 +4,9 @@
 //! all go through [`Engine::execute`], so agents can do everything a user can.
 
 mod assets;
+pub mod css;
+mod io;
+mod svg_import;
 pub use assets::variable_value;
 pub mod commands;
 mod engine;
@@ -13,6 +16,7 @@ pub mod tree;
 pub mod variants;
 
 pub use commands::Command;
+pub use svg_import::svg_size;
 pub use engine::{Activity, Engine, save_document, instance_property_values, page_background};
 
 #[derive(Debug, thiserror::Error)]
@@ -90,9 +94,13 @@ Working efficiently
 - Use batch to combine several commands into one atomic, undoable step.
 - duplicate_nodes copies layers (e.g. repeat a card), group_nodes/ungroup_nodes organize them. GROUPs always resize to fit their children.
 - Outside auto layout, align_nodes / distribute_nodes line layers up and space them; reorder_nodes changes stacking.
+- Handoff: export_nodes writes PNG/JPG/SVG/PDF (to an absolute "path", or returns SVG text/base64); "export_settings" on a layer lists its exports. import_svg brings SVG in as editable layers; get_css gives CSS (or Tailwind) for a layer.
 - After changing something visual, call render on the frame you edited to check the result.
 - Errors are descriptive and nothing is applied when a request fails; fix the request and retry.
 "##;
+
+#[cfg(test)]
+mod io_tests;
 
 #[cfg(test)]
 mod tests {

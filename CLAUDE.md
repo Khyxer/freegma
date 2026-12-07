@@ -95,6 +95,15 @@ crates/
   primer punto se sostiene invertido); P dentro de la edición y clic en vacío abre un subpath nuevo.
   Alt rompe la simetría del tirador. Snap de anclas/pluma a las otras anclas (`anchor_targets`) y a
   los hermanos; Ctrl lo desactiva.
+- **Exportación e importación:** `fg-render/src/svg.rs` exporta un nodo o página a SVG espejando
+  `cpu.rs` (texto como contornos de glifos con Parley + skrifa, efectos como un `<filter>` por nodo,
+  clipPath para frames y máscaras); `pdf.rs` convierte ese SVG con svg2pdf (solo nativo);
+  `export.rs::export_file` hace PNG/JPG/SVG/PDF. `export_settings` (`fg-model/src/export.rs`,
+  `ExportConstraintType` SCALE/WIDTH/HEIGHT) se guarda en el .fgm y la edita el panel Export. Comandos
+  `export_nodes`, `import_svg` (usvg; hornea las transformaciones en los paths, clipPath → capa
+  máscara, blur/sombra → efectos) y `get_css` (CSS o Tailwind), en `fg-api/src/io.rs`,
+  `svg_import.rs` y `css.rs`. Sección "Code" del panel (`inspect.rs`). Pegar `<svg…` o soltar .svg importa.
+  `fg render doc out.svg|pdf|jpg` en la CLI.
 - **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
   offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
   regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
@@ -273,7 +282,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~82 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~86 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -285,7 +294,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Panel de capas y páginas (8) | ~92 % (falta prueba a mano; sin ←/→ para plegar) |
 | Auto layout (8) | ~90 % (falta prueba a mano; wrap vertical no existe en Figma tampoco) |
 | Alinear, radios por esquina, constraints (8) | ~85 % (falta prueba a mano; constraints sin indicador en el canvas) |
-| Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
+| Archivos y exportación (8) | ~90 % (falta prueba a mano; import de texto como vectores) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
 | Texto (10) | ~82 % (faltan listas) |
 | Estilos y variables (10) | ~90 % (falta prueba a mano; estilos de pintura sin variables, sin scopes) |
@@ -309,6 +318,8 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      Layout grid y su dibujo (Ctrl+Shift+4 los oculta); reglas (Shift+R) y guías (crear, mover, borrar).
    - vectores: doble clic en rectángulo/elipse, Shift+clic y marquesina de anclas, Ctrl+A, flechas,
      borrar varias, P sobre un extremo para continuar, Alt al crear puntos, Ctrl+arrastrar un segmento.
+   - exportación: panel Export (filas de export_settings, "+", formatos, carpeta con varias), sección
+     Code (CSS/TW, copiar), pegar texto SVG y soltar archivos .svg.
    - páginas y capas: duplicar página (menú), arrastrar páginas, Shift/Ctrl+clic en capas, Alt+clic en
      la flecha, scroll a la selección, autoscroll, Tab/Shift+Tab/Enter/Shift+Enter/`\`, Ctrl+A; botón
      File (recientes) y `fg exec --live '{"command":"save"}'`.
@@ -323,7 +334,8 @@ Hoja de ruta a 100 % (en orden):
    a mano). paragraph_spacing/indent y estilo pendiente hechos. Pendiente: listas.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 4. ~~Constraints, layout grids, reglas y guías, auto layout wrap y min/max~~ (hecho el 2026-12-07).
-5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
+5. ~~Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código~~ (hecho el
+   2026-12-07, falta prueba a mano).
 6. ~~Edición de vectores: varios puntos, pluma que continúa paths abiertos~~ (hecho el 2026-12-07,
    falta prueba a mano).
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
@@ -339,6 +351,11 @@ Deuda conocida:
   render los recorta, pero pueden quedar desalineados).
 - Estilos y variables: los estilos de pintura no pueden contener variables (en Figma sí); el estilo de
   texto es solo por capa (no por rango); no hay `scopes` ni variables con código de exportación.
+- Export SVG: angular y diamante aproximados, `LINEAR_DODGE` = `plus-lighter`, trazos con imagen/angular/
+  diamante caen a sólido, `BACKGROUND_BLUR` no se exporta, el PDF rasteriza sombras y desenfoques,
+  exportar una página da fondo transparente; el panel solo ofrece escalas (WIDTH/HEIGHT por API) y no
+  edita el sufijo. Import SVG: pierde sombras interiores, spread, máscaras SVG, patrones y filtros
+  complejos; el texto llega como vectores y el fondo/clip de un frame como VECTOR + máscara.
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
   en la misma ventana (no hay varias ventanas); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.

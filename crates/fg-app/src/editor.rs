@@ -126,6 +126,10 @@ pub struct Editor {
     pub(crate) recovery_version: Option<u64>,
     /// Export settings (scale) and the folder of the last export.
     pub(crate) export_scale: f64,
+    pub(crate) export_format: fg_model::ExportFormat,
+    /// "Code" section of the properties panel: open, and showing Tailwind instead of CSS.
+    pub(crate) code_open: bool,
+    pub(crate) code_tailwind: bool,
     pub(crate) export_dir: Option<PathBuf>,
     /// Open dropdown menu (by key), and the last one closed by clicking outside it.
     pub(crate) open_menu: Option<String>,
@@ -225,6 +229,9 @@ impl Editor {
             layer_drop: None,
             recovery_version: None,
             export_scale: 1.0,
+            export_format: fg_model::ExportFormat::Png,
+            code_open: false,
+            code_tailwind: false,
             export_dir: None,
             open_menu: None,
             menu_closed: None,
@@ -771,11 +778,28 @@ impl Editor {
     /// Pastes Freegma layers into the selected frame (or the page). Plain text
     /// becomes a text layer.
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
+        let svg_files: Vec<PathBuf> = cx
+            .read_from_clipboard()
+            .map(|item| {
+                item.entries()
+                    .iter()
+                    .filter_map(|e| if let gpui::ClipboardEntry::ExternalPaths(p) = e { Some(p.paths().to_vec()) } else { None })
+                    .flatten()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let svgs = self.read_svg_files(&svg_files);
+        if !svgs.is_empty() {
+            return self.import_svgs(svgs, None, cx);
+        }
         let images = self.clipboard_images(cx);
         if !images.is_empty() {
             return self.place_images(images, None, cx);
         }
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+        if crate::image_import::looks_like_svg(&text) {
+            return self.import_svgs(vec![(text, None)], None, cx);
+        }
         let parent = {
             let e = self.engine.borrow();
             match e.selection() {
@@ -2309,8 +2333,14 @@ impl Render for Editor {
                         let at = window.mouse_position();
                         let o = this.canvas_bounds.get().origin;
                         let (x, y) = this.camera.get().screen_to_page(f32::from(at.x - o.x) as f64, f32::from(at.y - o.y) as f64);
-                        let files: Vec<_> = paths.paths().iter().cloned().map(crate::image_import::ImageInput::File).collect();
-                        this.place_images(files, Some(KPoint::new(x, y)), cx);
+                        let svgs = this.read_svg_files(paths.paths());
+                        if !svgs.is_empty() {
+                            this.import_svgs(svgs, Some(KPoint::new(x, y)), cx);
+                        }
+                        let files: Vec<_> = paths.paths().iter().filter(|p| !crate::image_import::is_svg_path(p)).cloned().map(crate::image_import::ImageInput::File).collect();
+                        if !files.is_empty() {
+                            this.place_images(files, Some(KPoint::new(x, y)), cx);
+                        }
                     }))
                     .on_drop(cx.listener(|this, drag: &crate::assets::AssetDrag, window, cx| {
                         let at = window.mouse_position();

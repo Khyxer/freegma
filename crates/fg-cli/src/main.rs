@@ -4,7 +4,7 @@
 //!   fg mcp --live                  MCP server (stdio) driving the running app
 //!   fg exec <doc.fgm> '<json>'     run one API command on a file, print the result
 //!   fg exec --live '<json>'        run one API command on the running app
-//!   fg render <doc.fgm> <out.png> [--node <id>] [--scale <s>]
+//!   fg render <doc.fgm> <out.png|jpg|svg|pdf> [--node <id>] [--scale <s>]
 //!   fg stress <doc.fgm> <count>    create a document with <count> shapes
 
 use anyhow::{Context, bail};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 const USAGE: &str = "usage:
   fg mcp --file <doc.fgm> | fg mcp --live
   fg exec <doc.fgm> '<command json>' | fg exec --live '<command json>'
-  fg render <doc.fgm> <out.png> [--node <id>] [--scale <s>]
+  fg render <doc.fgm> <out.png|jpg|svg|pdf> [--node <id>] [--scale <s>]
   fg stress <doc.fgm> <count>";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -63,6 +63,33 @@ fn main() -> anyhow::Result<()> {
         Some("render") => {
             let file = args.get(1).context(USAGE)?;
             let out = args.get(2).context(USAGE)?;
+            let ext = Path::new(out).extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
+            if matches!(ext.as_str(), "svg" | "pdf" | "jpg" | "jpeg") {
+                // Other formats go through export_nodes: the page (or --node), written to the file.
+                let b = backend(file)?;
+                let id = match flag(&args, "--node") {
+                    Some(n) => n.to_string(),
+                    None => match b.execute(serde_json::from_value(json!({"command": "get_document"}))?, "cli").map_err(anyhow::Error::msg)? {
+                        Response::Json(v) => v["current_page"].as_str().context("document has no page")?.to_string(),
+                        _ => bail!("unexpected response"),
+                    },
+                };
+                let format = match ext.as_str() {
+                    "svg" => "SVG",
+                    "pdf" => "PDF",
+                    _ => "JPG",
+                };
+                let abs = std::path::absolute(out)?;
+                let mut cmd = json!({"command": "export_nodes", "ids": [id], "format": format, "path": abs});
+                if let Some(s) = flag(&args, "--scale") {
+                    cmd["scale"] = s.parse::<f64>()?.into();
+                }
+                let r = b.execute(serde_json::from_value(cmd)?, "cli").map_err(anyhow::Error::msg)?;
+                if let Response::Json(v) = r {
+                    println!("{out}: {}x{}", v["exports"][0]["width"], v["exports"][0]["height"]);
+                }
+                return Ok(());
+            }
             let mut cmd = json!({"command": "render", "max_dimension": 8192});
             if let Some(n) = flag(&args, "--node") {
                 cmd["id"] = n.into();

@@ -231,6 +231,8 @@ props! {
     text_style_id: Option<crate::NodeId> = None,
     /// Variables bound to properties (see bind_variable), e.g. {"fills.0": "1:5", "item_spacing": "1:6"}.
     bound_variables: std::collections::BTreeMap<String, crate::NodeId> = Default::default(),
+    /// Exports (Figma exportSettings): [{"format":"PNG","suffix":"@2x","constraint":{"type":"SCALE","value":2}}]. Formats PNG, JPG, SVG, PDF; constraint SCALE, WIDTH or HEIGHT.
+    export_settings: Vec<crate::ExportSetting> = Vec::new(),
     /// Variable mode per collection for this layer and its children, e.g. {"Theme": "Dark"}.
     explicit_variable_modes: std::collections::BTreeMap<String, String> = Default::default(),
 }

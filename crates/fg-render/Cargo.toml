@@ -12,7 +12,14 @@ anyhow.workspace = true
 parley = "0.14"
 linesweeper.workspace = true
 serde.workspace = true
+skrifa.workspace = true
+base64.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+svg2pdf = { version = "0.13", default-features = false, features = ["image", "filters"] }
+usvg.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+resvg = { version = "0.45", default-features = false }
