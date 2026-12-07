@@ -431,6 +431,89 @@ pub struct ListFontsParams {
     pub query: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ModeSpec {
+    /// A mode name (an existing mode with this name is kept).
+    Name(String),
+    /// Rename a mode: {"mode_id": "1:5", "name": "Dark"}.
+    Mode { mode_id: String, name: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVariableCollectionParams {
+    /// Collection to change (id or name); omit to create one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// All the modes, in order, e.g. ["Light", "Dark"] (new collections default to ["Mode 1"]). Modes left out are removed; new modes copy the default mode's values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Vec<ModeSpec>>,
+    /// Mode used where no layer sets one (name or mode_id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VariableSpec {
+    /// Variable to change (id or name); omit to create one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Slashes group variables, e.g. "color/primary".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Required when creating.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<fg_model::VariableType>,
+    /// Value per mode (mode name or mode_id; "*" = every mode): a color "#RRGGBB(AA)", number, string, boolean, or {"alias": "<variable id or name>"}. Modes without a value copy the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVariablesParams {
+    /// Collection for new variables (id or name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    pub variables: Vec<VariableSpec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetStylesParams {
+    /// Styles to create or change. Each: {"type": "PAINT"|"TEXT"|"EFFECT" (to create), "id": (id or name, to change), "name", "description", "from_node": (layer id to copy values from), then PAINT: "paints"; EFFECT: "effects"; TEXT: font_family, font_size, font_weight, italic, line_height, letter_spacing, paragraph_spacing, paragraph_indent, text_decoration, text_case}. Slashes in names group styles, e.g. "Brand/Primary".
+    #[schemars(schema_with = "object_list_schema")]
+    pub styles: Vec<Map<String, Value>>,
+}
+
+fn object_list_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "array", "items": {"type": "object"}})
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteAssetsParams {
+    /// Styles, variables or collections (ids or names). Layers keep their current values; aliases to deleted variables become plain values.
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BindVariableParams {
+    /// Layers to change.
+    pub ids: Vec<NodeRef>,
+    /// Property to bind, e.g. "item_spacing", "corner_radius", "opacity", "visible", "characters", "font_size", or "fills.0" / "strokes.0" for a solid paint's color.
+    pub field: String,
+    /// Variable id or name; null unbinds (the current value stays).
+    pub variable: Option<String>,
+}
+
 /// Compact schema for batch entries: repeating every command's full schema
 /// would multiply the tool list size; agents already know each tool's params.
 fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
@@ -444,7 +527,8 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
                 "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
-                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts", "set_text_style"
+                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts", "set_text_style",
+                "list_variables", "list_styles", "set_variable_collection", "set_variables", "set_styles", "delete_assets", "bind_variable"
             ]}},
             "required": ["command"]
         }
@@ -487,6 +571,13 @@ pub enum Command {
     GetSelection(Empty),
     ListFonts(ListFontsParams),
     SetTextStyle(SetTextStyleParams),
+    ListVariables(Empty),
+    ListStyles(Empty),
+    SetVariableCollection(SetVariableCollectionParams),
+    SetVariables(SetVariablesParams),
+    SetStyles(SetStylesParams),
+    DeleteAssets(DeleteAssetsParams),
+    BindVariable(BindVariableParams),
     SetSelection(SetSelectionParams),
     Batch(BatchParams),
     Undo(Empty),
@@ -523,6 +614,11 @@ impl Command {
                 | Command::CreatePage(_)
                 | Command::CreateImage(_)
                 | Command::SetTextStyle(_)
+                | Command::SetVariableCollection(_)
+                | Command::SetVariables(_)
+                | Command::SetStyles(_)
+                | Command::DeleteAssets(_)
+                | Command::BindVariable(_)
                 | Command::Batch(_)
         )
     }
@@ -561,6 +657,13 @@ impl Command {
             Command::GetSelection(_) => "get_selection",
             Command::ListFonts(_) => "list_fonts",
             Command::SetTextStyle(_) => "set_text_style",
+            Command::ListVariables(_) => "list_variables",
+            Command::ListStyles(_) => "list_styles",
+            Command::SetVariableCollection(_) => "set_variable_collection",
+            Command::SetVariables(_) => "set_variables",
+            Command::SetStyles(_) => "set_styles",
+            Command::DeleteAssets(_) => "delete_assets",
+            Command::BindVariable(_) => "bind_variable",
             Command::SetSelection(_) => "set_selection",
             Command::Batch(_) => "batch",
             Command::Undo(_) => "undo",

@@ -4,6 +4,7 @@
 //! text...). Every change goes through an [`Op`]; applying an op returns its
 //! inverse, which is how undo/redo, transactions and (later) multiplayer work.
 
+pub mod assets;
 mod color;
 mod document;
 mod images;
@@ -12,6 +13,7 @@ mod props;
 pub mod text_style;
 mod vector;
 
+pub use assets::{Asset, VariableType};
 pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use images::{ImageAsset, MAX_IMAGE_SIDE, sample_png};

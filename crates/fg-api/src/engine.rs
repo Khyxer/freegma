@@ -40,20 +40,28 @@ pub struct Engine {
 }
 
 /// Mutable context of one transaction.
-struct Tx<'a> {
-    doc: &'a mut Document,
+pub(crate) struct Tx<'a> {
+    pub(crate) doc: &'a mut Document,
     current_page: &'a mut NodeId,
     selection: &'a mut Vec<NodeId>,
     /// Inverse ops per applied op, in application order (reverted backwards).
-    revert: Vec<Vec<Op>>,
+    pub(crate) revert: Vec<Vec<Op>>,
     refs: HashMap<String, NodeId>,
-    touched: Vec<NodeId>,
+    pub(crate) touched: Vec<NodeId>,
     /// Vectors whose paths were set in this transaction (their box follows the paths).
     paths_set: std::collections::HashSet<NodeId>,
+    /// A style or variable changed: every layer's bindings are re-resolved.
+    pub(crate) assets_changed: bool,
 }
 
 impl Tx<'_> {
-    fn apply(&mut self, op: Op) -> Result<(), ApiError> {
+    pub(crate) fn apply(&mut self, op: Op) -> Result<(), ApiError> {
+        if let Op::SetAsset { .. } = &op {
+            self.assets_changed = true;
+            let inverse = self.doc.apply(&op)?;
+            self.revert.push(inverse);
+            return Ok(());
+        }
         // Removed/moved nodes leave their old parent: it changed too (e.g. a group to refit).
         if let Op::Remove { id } | Op::Move { id, .. } = &op
             && let Some(parent) = self.doc.get(*id).and_then(|n| n.parent)
@@ -75,7 +83,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn resolve(&self, r: &str) -> Result<NodeId, ApiError> {
+    pub(crate) fn resolve(&self, r: &str) -> Result<NodeId, ApiError> {
         let id = if let Some(name) = r.strip_prefix('$') {
             *self.refs.get(name).ok_or_else(|| ApiError::UnknownRef(name.to_string()))?
         } else {
@@ -156,13 +164,18 @@ impl Engine {
             refs: HashMap::new(),
             touched: vec![],
             paths_set: Default::default(),
+            assets_changed: false,
         };
         let result = run(&mut tx, cmd).and_then(|v| {
             if mutation {
                 check_images(&tx)?;
                 normalize_vectors(&mut tx)?;
+                crate::assets::resolve_bindings(&mut tx, 0)?;
                 refit_groups(&mut tx)?;
+                let synced_from = tx.touched.len();
                 sync_instances(&mut tx)?;
+                // Instances copy their component's values: resolve them in their own modes.
+                crate::assets::resolve_bindings(&mut tx, synced_from)?;
                 relayout(&mut tx)?;
                 // Auto layout may have resized vectors: scale their paths to the new box.
                 normalize_vectors(&mut tx)?;
@@ -264,7 +277,7 @@ pub fn page_background(doc: &Document, page: NodeId) -> fg_model::Color {
         .unwrap_or(fg_model::Color::from_hex_u32(0x1E1E1E))
 }
 
-fn fit_text(tx: &mut Tx, id: NodeId) -> Result<(), ApiError> {
+pub(crate) fn fit_text(tx: &mut Tx, id: NodeId) -> Result<(), ApiError> {
     let n = tx.doc.node(id)?;
     if n.kind != NodeKind::Text || n.props.text_auto_resize == TextAutoResize::None {
         return Ok(());
@@ -296,6 +309,7 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
         let id = instantiate(tx, comp, parent, index)?;
         let mut patch = spec.props.clone();
         patch.component_id = None;
+        crate::assets::validate_bindings(tx.doc, NodeKind::Instance, &mut patch)?;
         // Properties given at creation are local choices: keep them as overrides.
         if let Value::Object(m) = serde_json::to_value(&patch).expect("serializable") {
             let keys: Vec<String> = m.keys().filter(|k| !ROOT_OWN.contains(&k.as_str())).cloned().collect();
@@ -312,6 +326,8 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
         out.push(json!({"id": id.to_string(), "type": "INSTANCE", "name": tx.doc.node(id)?.props.name}));
         return Ok(id);
     }
+    let mut spec = spec;
+    crate::assets::validate_bindings(tx.doc, spec.kind, &mut spec.props)?;
     let id = tx.doc.alloc_id();
     let mut props = spec.kind.default_props();
     props.apply(&spec.props);
@@ -624,7 +640,7 @@ pub fn instance_property_values(doc: &Document, inst: NodeId) -> serde_json::Map
     out
 }
 /// The instance root keeps its own placement.
-const ROOT_OWN: &[&str] = &["x", "y", "rotation", "layout_positioning", "layout_sizing_horizontal", "layout_sizing_vertical"];
+const ROOT_OWN: &[&str] = &["x", "y", "rotation", "layout_positioning", "layout_sizing_horizontal", "layout_sizing_vertical", "explicit_variable_modes"];
 
 fn props_map(p: &fg_model::Props) -> serde_json::Map<String, Value> {
     match serde_json::to_value(p.to_patch()).expect("serializable") {
@@ -1296,7 +1312,7 @@ fn image_bytes(src: &ImageSource) -> Result<(Vec<u8>, Option<String>), ApiError>
     }
 }
 
-fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
+pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
     Ok(match cmd {
         Command::GetDocument(_) => {
             let pages: Vec<Value> = tx
@@ -1382,6 +1398,8 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 }
                 let mut patch = u.props;
                 let node = tx.doc.node(id)?;
+                crate::assets::validate_bindings(tx.doc, node.kind, &mut patch)?;
+                crate::assets::detach_bindings(&node.props, &mut patch);
                 // Like Figma: a uniform radius replaces per-corner ones.
                 if patch.corner_radius.is_some() {
                     let np = &node.props;
@@ -1989,6 +2007,13 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             run(tx, Command::UpdateNodes(UpdateNodesParams { updates }))?;
             json!({"updated": count})
         }
+        Command::ListVariables(_) => crate::assets::list_variables(tx.doc),
+        Command::ListStyles(_) => crate::assets::list_styles(tx.doc),
+        Command::SetVariableCollection(p) => crate::assets::set_variable_collection(tx, p)?,
+        Command::SetVariables(p) => crate::assets::set_variables(tx, p)?,
+        Command::SetStyles(p) => crate::assets::set_styles(tx, p)?,
+        Command::DeleteAssets(p) => crate::assets::delete_assets(tx, p)?,
+        Command::BindVariable(p) => crate::assets::bind_variable(tx, p)?,
         Command::ListFonts(p) => {
             let q = p.query.as_deref().unwrap_or("").to_lowercase();
             let fonts: Vec<&fg_render::text::FontFamily> = fg_render::text::list_fonts().iter().filter(|f| f.family.to_lowercase().contains(&q)).collect();

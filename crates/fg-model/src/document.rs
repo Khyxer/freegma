@@ -71,13 +71,15 @@ pub struct Document {
     /// Images by hash. Never removed while editing (undo may bring back a
     /// layer that uses one); unused images are dropped when saving.
     images: HashMap<String, crate::ImageAsset>,
+    /// Styles and variables by id (same id space as nodes).
+    assets: HashMap<NodeId, crate::Asset>,
 }
 
 impl Document {
     /// New document with one empty page. `client` is the id namespace of
     /// this editing session.
     pub fn new(client: u32) -> Self {
-        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new() };
+        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new(), assets: HashMap::new() };
         doc.nodes.insert(
             NodeId::ROOT,
             Node {
@@ -130,7 +132,7 @@ impl Document {
     /// Switch the id namespace (e.g. a new session editing a loaded file).
     pub fn set_client(&mut self, client: u32) {
         self.client = client;
-        self.next_seq = self.nodes.keys().filter(|id| id.client == client).map(|id| id.seq + 1).max().unwrap_or(1);
+        self.next_seq = self.nodes.keys().chain(self.assets.keys()).filter(|id| id.client == client).map(|id| id.seq + 1).max().unwrap_or(1);
     }
 
     pub fn alloc_id(&mut self) -> NodeId {
@@ -163,6 +165,21 @@ impl Document {
         used.sort();
         used.dedup();
         used
+    }
+
+    pub fn asset(&self, id: NodeId) -> Option<&crate::Asset> {
+        self.assets.get(&id)
+    }
+
+    /// Every style and variable, in creation order.
+    pub fn assets(&self) -> Vec<(NodeId, &crate::Asset)> {
+        let mut v: Vec<_> = self.assets.iter().map(|(id, a)| (*id, a)).collect();
+        v.sort_by_key(|(id, _)| *id);
+        v
+    }
+
+    pub fn has_assets(&self) -> bool {
+        !self.assets.is_empty()
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
@@ -277,11 +294,12 @@ impl Document {
     pub fn apply(&mut self, op: &Op) -> Result<Vec<Op>, DocumentError> {
         let affected = match op {
             Op::Remove { id } => self.descendants(*id),
+            Op::SetAsset { .. } => vec![],
             other => vec![other.target()],
         };
         let inverse = match op {
             Op::Insert { id, kind, parent, index, props } => {
-                if self.nodes.contains_key(id) {
+                if self.nodes.contains_key(id) || self.assets.contains_key(id) {
                     return Err(DocumentError::DuplicateId(*id));
                 }
                 self.check_parent(*id, *kind, *parent)?;
@@ -332,6 +350,19 @@ impl Document {
                 }
                 let old = std::mem::replace(&mut node.kind, *kind);
                 vec![Op::SetKind { id: *id, kind: old }]
+            }
+            Op::SetAsset { id, asset } => {
+                if self.nodes.contains_key(id) {
+                    return Err(DocumentError::DuplicateId(*id));
+                }
+                let old = match asset {
+                    Some(a) => self.assets.insert(*id, (**a).clone()),
+                    None => self.assets.remove(id),
+                };
+                if id.client == self.client {
+                    self.next_seq = self.next_seq.max(id.seq + 1);
+                }
+                vec![Op::SetAsset { id: *id, asset: old.map(Box::new) }]
             }
             Op::Move { id, parent, index } => {
                 let node = self.node(*id)?;
@@ -384,23 +415,24 @@ impl Document {
             .into_iter()
             .map(|id| NodeData::from_node(&self.nodes[&id]))
             .collect();
-        DocumentFile { format: "freegma".into(), version: 1, nodes }
+        let assets = self.assets().into_iter().map(|(id, a)| AssetData { id, asset: a.clone() }).collect();
+        DocumentFile { format: "freegma".into(), version: 1, nodes, assets }
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(&self.to_file()).expect("serializable")
     }
 
-    pub fn from_file(file: DocumentFile, client: u32) -> Result<Self, DocumentError> {
+    pub fn from_file(mut file: DocumentFile, client: u32) -> Result<Self, DocumentError> {
         if file.format != "freegma" {
             return Err(DocumentError::Format(format!("unknown format '{}'", file.format)));
         }
-        let mut it = file.nodes.into_iter();
+        let mut it = std::mem::take(&mut file.nodes).into_iter();
         let root = it.next().ok_or_else(|| DocumentError::Format("empty file".into()))?;
         if root.id != NodeId::ROOT || root.kind != NodeKind::Document {
             return Err(DocumentError::Format("first node must be the DOCUMENT root 0:0".into()));
         }
-        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new() };
+        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new(), assets: HashMap::new() };
         doc.nodes.insert(NodeId::ROOT, root.into_node());
         for data in it {
             let parent = data.parent.ok_or_else(|| DocumentError::Format(format!("node {} has no parent", data.id)))?;
@@ -409,6 +441,9 @@ impl Document {
         }
         if doc.pages().is_empty() {
             return Err(DocumentError::Format("document has no pages".into()));
+        }
+        for a in file.assets {
+            doc.apply(&Op::SetAsset { id: a.id, asset: Some(Box::new(a.asset)) })?;
         }
         doc.set_client(client);
         doc.version = 0;
@@ -481,6 +516,16 @@ pub struct DocumentFile {
     pub format: String,
     pub version: u32,
     pub nodes: Vec<NodeData>,
+    /// Styles and variables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<AssetData>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssetData {
+    pub id: NodeId,
+    #[serde(flatten)]
+    pub asset: crate::Asset,
 }
 
 /// A node as stored/exchanged: only properties that differ from the kind's

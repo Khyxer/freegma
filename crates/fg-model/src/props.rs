@@ -204,6 +204,18 @@ props! {
     overridden: Vec<String> = Vec::new(),
     /// Components and component sets: properties exposed to instances (managed via add_component_property).
     component_properties: Vec<ComponentProperty> = Vec::new(),
+    /// Paint style that sets fills (see list_styles).
+    fill_style_id: Option<crate::NodeId> = None,
+    /// Paint style that sets strokes.
+    stroke_style_id: Option<crate::NodeId> = None,
+    /// Effect style that sets effects.
+    effect_style_id: Option<crate::NodeId> = None,
+    /// Text only: text style that sets the font properties.
+    text_style_id: Option<crate::NodeId> = None,
+    /// Variables bound to properties (see bind_variable), e.g. {"fills.0": "1:5", "item_spacing": "1:6"}.
+    bound_variables: std::collections::BTreeMap<String, crate::NodeId> = Default::default(),
+    /// Variable mode per collection for this layer and its children, e.g. {"Theme": "Dark"}.
+    explicit_variable_modes: std::collections::BTreeMap<String, String> = Default::default(),
 }
 
 /// A property a component exposes to its instances, bound to a layer by name.

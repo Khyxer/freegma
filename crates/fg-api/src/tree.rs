@@ -19,6 +19,7 @@ const TEXT_KEYS: &[&str] = &[
     "text_style_ranges",
     "text_align",
     "text_auto_resize",
+    "text_style_id",
 ];
 
 /// Whether a property applies to a node of `kind`.
@@ -39,10 +40,11 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         "vector_paths" => kind == NodeKind::Vector,
         "boolean_operation" => kind == NodeKind::BooleanOperation,
         "is_mask" => !matches!(kind, NodeKind::Page | NodeKind::Document),
-        "fills" | "strokes" | "stroke_weight" | "stroke_align" | "stroke_cap" | "stroke_join" | "dash_pattern" => {
+        "explicit_variable_modes" | "bound_variables" => kind != NodeKind::Document,
+        "fills" | "strokes" | "fill_style_id" | "stroke_style_id" | "stroke_weight" | "stroke_align" | "stroke_cap" | "stroke_join" | "dash_pattern" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
         }
-        "x" | "y" | "width" | "height" | "rotation" | "opacity" | "locked" | "effects" | "blend_mode" => {
+        "x" | "y" | "width" | "height" | "rotation" | "opacity" | "locked" | "effects" | "effect_style_id" | "blend_mode" => {
             !matches!(kind, NodeKind::Page | NodeKind::Document)
         }
         _ => true,

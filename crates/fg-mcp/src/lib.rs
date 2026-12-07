@@ -117,7 +117,7 @@ impl Backend for Live {
 #[derive(Clone)]
 pub struct FreegmaServer {
     backend: Arc<dyn Backend>,
-    #[allow(dead_code, reason = "used by the tool_handler macro")]
+    /// Routes with compacted schemas (served by `tool_handler`).
     tool_router: ToolRouter<Self>,
 }
 
@@ -360,6 +360,43 @@ impl FreegmaServer {
         self.call(Command::ListFonts(p.0), &peer).await
     }
 
+    #[tool(description = "Variable collections of the document, with their modes and variables (id, name, type, value per mode).")]
+    async fn list_variables(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ListVariables(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Paint, text and effect styles of the document, with their values.")]
+    async fn list_styles(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ListStyles(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Create a variable collection (omit id) or change one: name, modes (e.g. Light/Dark), default mode.")]
+    async fn set_variable_collection(&self, p: Parameters<SetVariableCollectionParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetVariableCollection(p.0), &peer).await
+    }
+
+    #[tool(description = "Create variables (omit id) or change them (id or name): name, values per mode, description. \
+        Layers bound to them update.")]
+    async fn set_variables(&self, p: Parameters<SetVariablesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetVariables(p.0), &peer).await
+    }
+
+    #[tool(description = "Create styles (with type, omit id) or change them (id or name). Layers using them update.")]
+    async fn set_styles(&self, p: Parameters<SetStylesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetStyles(p.0), &peer).await
+    }
+
+    #[tool(description = "Delete styles, variables or variable collections.")]
+    async fn delete_assets(&self, p: Parameters<DeleteAssetsParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::DeleteAssets(p.0), &peer).await
+    }
+
+    #[tool(description = "Bind a layer property to a variable (or unbind with null). The property then follows the variable \
+        in the mode of the layer's frame (explicit_variable_modes).")]
+    async fn bind_variable(&self, p: Parameters<BindVariableParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::BindVariable(p.0), &peer).await
+    }
+
     #[tool(description = "Select layers in the editor (e.g. to show the user what you changed).")]
     async fn set_selection(&self, p: Parameters<SetSelectionParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::SetSelection(p.0), &peer).await
@@ -387,7 +424,7 @@ impl FreegmaServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for FreegmaServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())

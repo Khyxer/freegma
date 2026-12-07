@@ -1,4 +1,4 @@
-use crate::{NodeId, NodeKind, Props, PropsPatch};
+use crate::{Asset, NodeId, NodeKind, Props, PropsPatch};
 
 /// A primitive, invertible change to a document.
 ///
@@ -15,13 +15,15 @@ pub enum Op {
     Move { id: NodeId, parent: NodeId, index: usize },
     /// Change a node's type (e.g. frame → component), keeping id, props and children.
     SetKind { id: NodeId, kind: NodeKind },
+    /// Create (Some, no asset with this id yet), replace (Some) or delete (None) a style or variable.
+    SetAsset { id: NodeId, asset: Option<Box<Asset>> },
 }
 
 impl Op {
     /// The node this op primarily affects.
     pub fn target(&self) -> NodeId {
         match self {
-            Op::Insert { id, .. } | Op::Remove { id } | Op::Set { id, .. } | Op::Move { id, .. } | Op::SetKind { id, .. } => *id,
+            Op::Insert { id, .. } | Op::Remove { id } | Op::Set { id, .. } | Op::Move { id, .. } | Op::SetKind { id, .. } | Op::SetAsset { id, .. } => *id,
         }
     }
 }

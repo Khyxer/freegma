@@ -3,6 +3,7 @@
 //! The desktop UI, the live socket used by agents and the headless MCP server
 //! all go through [`Engine::execute`], so agents can do everything a user can.
 
+mod assets;
 pub mod commands;
 mod engine;
 #[cfg(unix)]
@@ -64,6 +65,13 @@ Auto layout (prefer it for UI: no coordinates to compute, content reflows)
 - Sizing per layer: "layout_sizing_horizontal"/"layout_sizing_vertical" = FIXED (use width/height), HUG (fit content: auto layout frames, text) or FILL (stretch inside an auto layout parent).
 - x/y of children in auto layout are computed for you; "layout_positioning": "ABSOLUTE" opts a child out.
 - Example card: {"type":"FRAME","layout_mode":"VERTICAL","item_spacing":12,"padding_left":24,"padding_right":24,"padding_top":24,"padding_bottom":24,"width":320,"layout_sizing_vertical":"HUG","children":[{"type":"TEXT","characters":"Title","font_size":20,"font_weight":700},{"type":"TEXT","characters":"Body","layout_sizing_horizontal":"FILL"}]}
+
+Styles and variables (design tokens; prefer them for colors, type and spacing a design repeats)
+- list_styles / list_variables show what exists. Styles: set_styles creates PAINT, TEXT and EFFECT styles; apply them with update_nodes "fill_style_id", "stroke_style_id", "effect_style_id", "text_style_id".
+- Variables live in collections with modes: set_variable_collection {"name":"Theme","modes":["Light","Dark"]}, then set_variables {"collection":"Theme","variables":[{"name":"color/bg","type":"COLOR","values":{"Light":"#FFFFFF","Dark":"#111111"}}]}. Values can alias other variables: {"alias":"color/blue"}.
+- bind_variable links a property to a variable: {"ids":["1:5"],"field":"fills.0","variable":"color/bg"}; numbers work for item_spacing, padding_*, corner_radius, width, font_size…
+- A frame (or page) chooses the mode for itself and its children: update_nodes "explicit_variable_modes": {"Theme":"Dark"}.
+- Styled and bound properties update automatically when the style or variable changes; setting such a property directly detaches it.
 
 Components (reuse instead of copying)
 - create_component turns a frame into a main COMPONENT; create_instance places INSTANCEs of it (or create_nodes with {"type":"INSTANCE","component_id":"1:2"}).
@@ -652,5 +660,118 @@ mod tests {
         assert_eq!(p.text_style_ranges.len(), 1);
         assert_eq!((p.text_style_ranges[0].start, p.text_style_ranges[0].end), (3, 16));
         assert!(exec(&mut e, json!({"command": "set_text_style", "ids": [id], "start": 5, "end": 2, "style": {"italic": true}})).is_err());
+    }
+
+    fn node_props(e: &Engine, id: &str) -> fg_model::Props {
+        e.document().get(id.parse().unwrap()).unwrap().props.clone()
+    }
+
+    #[test]
+    fn variables_modes_and_aliases() {
+        let mut e = Engine::new(Document::new(1));
+        let c = exec(&mut e, json!({"command": "set_variable_collection", "name": "Theme", "modes": ["Light", "Dark"]})).unwrap();
+        assert_eq!(c["modes"].as_array().unwrap().len(), 2);
+        exec(&mut e, json!({"command": "set_variables", "collection": "Theme", "variables": [
+            {"name": "blue", "type": "COLOR", "values": {"*": "#0000FF"}},
+            {"name": "color/bg", "type": "COLOR", "values": {"Light": "#FFFFFF", "Dark": {"alias": "blue"}}},
+            {"name": "space/md", "type": "FLOAT", "values": {"Light": 12}},
+        ]}))
+        .unwrap();
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "ref": "f", "layout_mode": "VERTICAL",
+            "children": [{"type": "RECTANGLE", "ref": "r"}]}]}))
+        .unwrap();
+        let (f, r) = ("1:8", "1:9");
+        exec(&mut e, json!({"command": "bind_variable", "ids": [r], "field": "fills.0", "variable": "color/bg"})).unwrap();
+        exec(&mut e, json!({"command": "bind_variable", "ids": [f], "field": "item_spacing", "variable": "space/md"})).unwrap();
+        let hex = |e: &Engine| serde_json::to_value(&node_props(e, r).fills[0]).unwrap()["color"].as_str().unwrap().to_string();
+        assert_eq!(hex(&e), "#FFFFFF");
+        assert_eq!(node_props(&e, f).item_spacing, 12.0);
+        // The frame switches to Dark: the alias resolves to blue.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": f, "explicit_variable_modes": {"Theme": "Dark"}}]})).unwrap();
+        assert_eq!(hex(&e), "#0000FF");
+        let modes = node_props(&e, f).explicit_variable_modes;
+        assert!(modes.keys().all(|k| k.parse::<fg_model::NodeId>().is_ok()), "names normalized to ids: {modes:?}");
+        // Changing the variable updates bound layers; undo restores both.
+        exec(&mut e, json!({"command": "set_variables", "variables": [{"id": "blue", "values": {"*": "#00FF00"}}]})).unwrap();
+        assert_eq!(hex(&e), "#00FF00");
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(hex(&e), "#0000FF");
+        // Wrong types are rejected.
+        assert!(exec(&mut e, json!({"command": "bind_variable", "ids": [r], "field": "visible", "variable": "space/md"})).is_err());
+        assert!(exec(&mut e, json!({"command": "set_variables", "variables": [{"id": "blue", "values": {"*": 3}}]})).is_err());
+        assert!(exec(&mut e, json!({"command": "set_variables", "variables": [{"id": "blue", "values": {"*": {"alias": "color/bg"}}}]})).is_err(), "alias loop");
+        // Setting the property directly detaches it.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": f, "item_spacing": 30}]})).unwrap();
+        assert!(!node_props(&e, f).bound_variables.contains_key("item_spacing"));
+        exec(&mut e, json!({"command": "set_variables", "variables": [{"id": "space/md", "values": {"*": 4}}]})).unwrap();
+        assert_eq!(node_props(&e, f).item_spacing, 30.0);
+        // Deleting the collection keeps the values and drops the links.
+        exec(&mut e, json!({"command": "delete_assets", "ids": ["Theme"]})).unwrap();
+        assert!(e.document().assets().is_empty());
+        assert!(node_props(&e, r).bound_variables.is_empty() && node_props(&e, f).explicit_variable_modes.is_empty());
+        assert_eq!(hex(&e), "#0000FF");
+    }
+
+    #[test]
+    fn styles_apply_update_detach_and_save() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "set_styles", "styles": [
+            {"type": "PAINT", "name": "Brand/Primary", "paints": ["#0D99FF"]},
+            {"type": "TEXT", "name": "Heading", "font_size": 32, "font_weight": 700},
+            {"type": "EFFECT", "name": "Shadow", "effects": [{"type": "DROP_SHADOW", "color": "#00000040", "offset": {"x": 0, "y": 4}, "radius": 8}]},
+        ]}))
+        .unwrap();
+        let ids: Vec<String> = r["ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "fill_style_id": ids[0], "effect_style_id": ids[2]},
+            {"type": "TEXT", "characters": "Hi", "text_style_id": ids[1]},
+        ]}))
+        .unwrap();
+        let (rect, text) = ("1:5", "1:6");
+        assert_eq!(node_props(&e, rect).effects.len(), 1);
+        let t = node_props(&e, text);
+        assert_eq!((t.font_size, t.font_weight), (32.0, 700));
+        assert!(t.height > 30.0, "text re-measured: {}", t.height);
+        // Editing the style updates its layers.
+        exec(&mut e, json!({"command": "set_styles", "styles": [{"id": "Brand/Primary", "paints": ["#FF0000"]}]})).unwrap();
+        assert_eq!(serde_json::to_value(&node_props(&e, rect).fills).unwrap(), json!([{"type": "SOLID", "color": "#FF0000"}]));
+        // A text style only goes on text; paint styles only in paint slots.
+        assert!(exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": rect, "text_style_id": ids[1]}]})).is_err());
+        assert!(exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": rect, "fill_style_id": ids[2]}]})).is_err());
+        // set_text_style on the whole layer detaches the text style.
+        exec(&mut e, json!({"command": "set_text_style", "ids": [text], "style": {"font_size": 12}})).unwrap();
+        assert_eq!(node_props(&e, text).text_style_id, None);
+        // from_node copies a layer's values.
+        let r = exec(&mut e, json!({"command": "set_styles", "styles": [{"type": "TEXT", "name": "Small", "from_node": text}]})).unwrap();
+        let listed = exec(&mut e, json!({"command": "list_styles"})).unwrap();
+        let small = listed["styles"].as_array().unwrap().iter().find(|s| s["id"] == r["ids"][0]).unwrap().clone();
+        assert_eq!((small["type"].as_str(), small["font_size"].as_f64()), (Some("TEXT"), Some(12.0)));
+        // Styles survive saving and loading.
+        let back = Document::from_bytes(&e.document().to_bytes(), 1).unwrap();
+        assert_eq!(back.assets().len(), 4);
+        assert_eq!(back.to_json(), e.document().to_json());
+    }
+
+    #[test]
+    fn instances_resolve_variables_in_their_own_mode() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "set_variable_collection", "name": "Theme", "modes": ["Light", "Dark"]})).unwrap();
+        exec(&mut e, json!({"command": "set_variables", "collection": "Theme", "variables": [
+            {"name": "bg", "type": "COLOR", "values": {"Light": "#FFFFFF", "Dark": "#000000"}}]})).unwrap();
+        let c = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "COMPONENT", "ref": "c", "children": [{"type": "RECTANGLE", "ref": "r"}]}]})).unwrap();
+        let comp = c["created"][0]["id"].as_str().unwrap().to_string();
+        let rect = c["created"][0]["children"][0]["id"].as_str().unwrap().to_string();
+        exec(&mut e, json!({"command": "bind_variable", "ids": [rect], "field": "fills.0", "variable": "bg"})).unwrap();
+        let f = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "explicit_variable_modes": {"Theme": "Dark"},
+            "children": [{"type": "INSTANCE", "component_id": comp}]}]})).unwrap();
+        let inst = f["created"][0]["children"][0]["id"].as_str().unwrap().to_string();
+        let inner = e.document().get(inst.parse().unwrap()).unwrap().children[0];
+        let color = |e: &Engine, id: fg_model::NodeId| serde_json::to_value(&e.document().get(id).unwrap().props.fills[0]).unwrap()["color"].clone();
+        assert_eq!(color(&e, inner), json!("#000000"));
+        assert_eq!(color(&e, rect.parse().unwrap()), json!("#FFFFFF"));
+        // Editing the component keeps the instance in its mode.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": rect, "width": 50}]})).unwrap();
+        assert_eq!(color(&e, inner), json!("#000000"));
+        assert_eq!(e.document().get(inner).unwrap().props.width, 50.0);
     }
 }

@@ -105,6 +105,21 @@ crates/
   editor (`text_edit.rs`: `to_layout` para clics, `line`/`at` para caret y selección) pasan por ahí.
   Estilo pendiente: con el cursor sin selección, Ctrl+B o el panel guardan `TextEdit::pending`, y
   lo siguiente que se escribe lo recibe en el mismo `batch` (se borra al mover el cursor).
+- **Estilos y variables** (`fg-model/src/assets.rs`, `fg-api/src/assets.rs`): no son nodos; viven en
+  `Document::assets` (mismo espacio de ids) y cambian con `Op::SetAsset` (deshacible). Colecciones con
+  modos (`mode_id` = id asignado), variables COLOR/FLOAT/STRING/BOOLEAN con valor por modo o alias
+  `{"alias": id}`, estilos PAINT/TEXT/EFFECT. Las capas los referencian con `fill_style_id`,
+  `stroke_style_id`, `effect_style_id`, `text_style_id`, `bound_variables` ({"fills.0": var,
+  "item_spacing": var}) y `explicit_variable_modes` (colección → modo, heredado por los hijos). El
+  post-proceso `resolve_bindings` (antes de `refit_groups` y otra vez tras `sync_instances`, para que
+  cada instancia resuelva en su modo) escribe los valores resueltos como ops normales: el render no
+  sabe nada de esto. Revisa todo el documento si cambió un asset; si no, los subárboles tocados.
+  Asignar una propiedad directamente desvincula el estilo/variable (`detach_bindings` en
+  `update_nodes`), como Figma. Comandos "upsert" para ahorrar esquema: `set_variable_collection`,
+  `set_variables`, `set_styles` (con `from_node`), más `list_variables`, `list_styles`,
+  `delete_assets` (las capas conservan el valor; los alias a borradas pasan a literal), `bind_variable`.
+  Los nombres de colecciones/modos/variables/estilos valen donde se espera un id (salvo en los
+  `*_style_id`, que son ids).
 - **Selección en el canvas (como Figma):** los frames/componentes/sets de primer nivel son
   "transparentes": el clic elige el hijo directo; el frame se elige por su etiqueta de nombre, desde
   el panel de capas o si está vacío. Si el frame ya está seleccionado, arrastrar su área vacía lo
@@ -113,8 +128,9 @@ crates/
 - **Esquemas MCP:** las descripciones que ven los agentes salen de los doc comments (`props!`,
   `commands.rs`). `Paint`, `Effect`, `NodeSpec` y `UpdateSpec` tienen `JsonSchema` escrito a mano
   para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
-  `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`). Al agregar
-  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~43 KB hoy).
+  `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`; ojo: requiere
+  `#[tool_handler(router = self.tool_router)]`, el default de rmcp reconstruye el router sin compactar).
+  Al agregar campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~47 KB hoy).
 
 ## Mapa rápido de archivos
 
@@ -218,7 +234,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~63 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~68 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -233,7 +249,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
 | Texto (10) | ~78 % (faltan listas, line_height por rango) |
-| Estilos y variables (10) | 0 % |
+| Estilos y variables (10) | ~40 % (modelo, engine y MCP hechos; falta la UI) |
 | Grids, reglas y guías (4) | 0 % |
 
 **Próxima sesión: empezar aquí.**
@@ -246,8 +262,10 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      parte del texto en el canvas y cambiar fuente/tamaño/color/decoración/caso desde el panel,
      Ctrl+B/I/U, y que al escribir los rangos se muevan bien.
    Corregir lo que falle antes de seguir.
-2. Punto 3 de la hoja de ruta: **estilos y variables**. (Las listas de texto quedan pendientes: Parley
-   solo tiene una sangría por layout, y las listas necesitan sangría colgante por párrafo.)
+2. Estilos y variables, UI: estilos locales en el panel derecho sin selección, selector de estilo en
+   Fill/Stroke/Effects/Text (aplicar, desvincular, crear desde la selección), indicador de variable
+   vinculada, tabla de variables con modos, selector de modo en frames. Backend ya hecho y testeado.
+   (Las listas de texto quedan pendientes: Parley solo tiene una sangría por layout.)
 
 Hoja de ruta a 100 % (en orden):
 1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendientes menores:
@@ -270,6 +288,9 @@ Deuda conocida:
   de respaldo en otra máquina (aviso `missing_font`, como Figma). Las capas de texto dentro de
   instancias guardan `text_style_ranges` del componente aunque se sobrescriba `characters` (el
   render los recorta, pero pueden quedar desalineados).
+- Estilos y variables: los estilos de pintura no pueden contener variables (en Figma sí); el estilo de
+  texto es solo por capa (no por rango); no hay `scopes` ni variables con código de exportación; el
+  outline de `get_tree` muestra ids de variables, no nombres.
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
   en la misma ventana (no hay varias ventanas ni archivos recientes); dos instancias sin archivo
