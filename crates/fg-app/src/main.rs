@@ -20,6 +20,7 @@ mod editor;
 mod file_ops;
 mod font_picker;
 mod image_import;
+mod inspect;
 mod layers;
 mod live;
 mod panels;

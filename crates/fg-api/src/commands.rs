@@ -408,6 +408,54 @@ pub struct CreateImageParams {
     pub scale_mode: Option<fg_model::ScaleMode>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportNodesParams {
+    /// Layers or pages to export.
+    pub ids: Vec<NodeRef>,
+    /// PNG, JPG, SVG or PDF. Omit to use each layer's export_settings (PNG 1x if it has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<fg_model::ExportFormat>,
+    /// PNG/JPG pixel density. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Absolute path to write to: a file (single export) or a folder (files named like the layers).
+    /// Without it, SVG comes back as text and other formats as base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetCssParams {
+    /// Layer to inspect.
+    pub id: NodeRef,
+    /// Return Tailwind classes instead of CSS declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailwind: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSvgParams {
+    /// SVG markup. Give this or `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// Absolute path of an .svg file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Parent for the new frame. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Frame name. Defaults to the file name, or "SVG".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetTextStyleParams {
@@ -527,7 +575,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
                 "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
-                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts", "set_text_style",
+                "set_current_page", "set_selection", "add_image", "create_image", "import_svg", "export_nodes", "get_css", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts", "set_text_style",
                 "list_variables", "list_styles", "set_variable_collection", "set_variables", "set_styles", "delete_assets", "bind_variable"
             ]}},
             "required": ["command"]
@@ -567,6 +615,9 @@ pub enum Command {
     CreatePage(CreatePageParams),
     AddImage(AddImageParams),
     CreateImage(CreateImageParams),
+    ImportSvg(ImportSvgParams),
+    ExportNodes(ExportNodesParams),
+    GetCss(GetCssParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
     ListFonts(ListFontsParams),
@@ -613,6 +664,7 @@ impl Command {
                 | Command::SetComponentProperties(_)
                 | Command::CreatePage(_)
                 | Command::CreateImage(_)
+                | Command::ImportSvg(_)
                 | Command::SetTextStyle(_)
                 | Command::SetVariableCollection(_)
                 | Command::SetVariables(_)
@@ -653,6 +705,9 @@ impl Command {
             Command::CreatePage(_) => "create_page",
             Command::AddImage(_) => "add_image",
             Command::CreateImage(_) => "create_image",
+            Command::ImportSvg(_) => "import_svg",
+            Command::ExportNodes(_) => "export_nodes",
+            Command::GetCss(_) => "get_css",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",
             Command::ListFonts(_) => "list_fonts",

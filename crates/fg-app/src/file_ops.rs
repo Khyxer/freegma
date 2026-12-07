@@ -3,7 +3,8 @@
 
 use crate::editor::Editor;
 use crate::theme::*;
-use fg_model::{Document, NodeId, NodeKind};
+use crate::widgets::{header, icon_button};
+use fg_model::{ConstraintType, Document, ExportConstraint, ExportFormat, ExportSetting, NodeId, NodeKind};
 use gpui::{Context, PathPromptOptions, PromptLevel, SharedString, Window, div, prelude::*, px, rgb};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -326,27 +327,93 @@ impl Editor {
         .detach();
     }
 
-    /// Ctrl+Shift+E / the Export button: one layer asks for a file name,
-    /// several ask for a folder (one PNG each, named after the layers).
+    /// The exports a layer has: its export settings, or the panel's current format and scale.
+    fn export_jobs(&self) -> Vec<(NodeId, String, ExportSetting)> {
+        let e = self.engine.borrow();
+        let doc = e.document();
+        let adhoc = self.adhoc_setting();
+        let ids: Vec<NodeId> = if e.selection().is_empty() { vec![e.current_page()] } else { e.selection().to_vec() };
+        let mut jobs = Vec::new();
+        for id in ids {
+            let Some(n) = doc.get(id) else { continue };
+            if n.props.export_settings.is_empty() {
+                jobs.push((id, n.props.name.clone(), adhoc.clone()));
+            } else {
+                jobs.extend(n.props.export_settings.iter().map(|s| (id, n.props.name.clone(), s.clone())));
+            }
+        }
+        jobs
+    }
+
+    /// The panel's own format and scale, used by layers without export settings.
+    fn adhoc_setting(&self) -> ExportSetting {
+        ExportSetting {
+            suffix: auto_suffix(self.export_format, self.export_scale),
+            format: self.export_format,
+            constraint: ExportConstraint { kind: ConstraintType::Scale, value: self.export_scale },
+        }
+    }
+
+    /// Renders `jobs` off the UI thread. Pages get their background; layers are
+    /// transparent where nothing is painted. Yields (file name, bytes).
+    fn render_exports(
+        &mut self,
+        jobs: Vec<(NodeId, String, ExportSetting)>,
+        then: impl FnOnce(&mut Editor, Vec<(String, Vec<u8>)>, &mut Context<Editor>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (doc, page) = {
+            let e = self.engine.borrow();
+            (e.document().clone(), e.current_page())
+        };
+        let task = cx.background_spawn(async move {
+            let mut out = vec![];
+            for (id, name, setting) in jobs {
+                let bg = doc.get(id).filter(|n| n.kind == NodeKind::Page).map(|_| fg_api::page_background(&doc, page));
+                let size = doc.page_bounds(id).map_or((100.0, 100.0), |b| (b.width(), b.height()));
+                let scale = setting.scale_for(size.0, size.1);
+                match fg_render::export::export_file(&doc, id, setting.format, scale, EXPORT_MAX, bg) {
+                    Ok(x) => out.push((setting.file_name(&name), x.bytes)),
+                    Err(e) => return Err(format!("{name}: {e}")),
+                }
+            }
+            Ok(out)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |e, cx| {
+                match result {
+                    Ok(files) => then(e, files, cx),
+                    Err(err) => e.set_status(format!("Export failed: {err}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ctrl+Shift+E / the Export button: one export asks for a file name,
+    /// several ask for a folder (files named after the layers + suffix).
     pub(crate) fn export_selection(&mut self, cx: &mut Context<Self>) {
-        let targets = self.export_targets();
-        if targets.is_empty() {
+        let jobs = self.export_jobs();
+        if jobs.is_empty() {
             return;
         }
         let dir = self.export_dir.clone().or_else(|| self.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf))).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        let suffix = if self.export_scale == 1.0 { String::new() } else { format!("@{}", scale_label(self.export_scale)) };
-        if let [(_, name)] = targets.as_slice() {
-            let rx = cx.prompt_for_new_path(&dir, Some(&format!("{name}{suffix}.png")));
+        if let [(_, name, setting)] = jobs.as_slice() {
+            let ext = setting.format.ext();
+            let rx = cx.prompt_for_new_path(&dir, Some(&setting.file_name(name)));
             cx.spawn(async move |this, cx| {
                 let Ok(Ok(Some(mut path))) = rx.await else { return };
                 if path.extension().is_none() {
-                    path.set_extension("png");
+                    path.set_extension(ext);
                 }
                 this.update(cx, |e, cx| {
                     e.export_dir = path.parent().map(Path::to_path_buf);
-                    e.render_pngs(targets, move |e, pngs, _| {
-                        let Some((_, png)) = pngs.into_iter().next() else { return };
-                        match std::fs::write(&path, png) {
+                    e.render_exports(jobs, move |e, files, _| {
+                        let Some((_, bytes)) = files.into_iter().next() else { return };
+                        match std::fs::write(&path, bytes) {
                             Ok(()) => e.set_status(format!("Exported {}", path.display())),
                             Err(err) => e.set_status(format!("Export failed: {err}")),
                         }
@@ -362,21 +429,22 @@ impl Editor {
                 let Some(folder) = paths.into_iter().next() else { return };
                 this.update(cx, |e, cx| {
                     e.export_dir = Some(folder.clone());
-                    e.render_pngs(targets, move |e, pngs, _| {
+                    e.render_exports(jobs, move |e, files, _| {
                         let mut used = std::collections::HashSet::new();
-                        let count = pngs.len();
-                        for (name, png) in pngs {
-                            let mut file = format!("{name}{suffix}.png");
+                        let count = files.len();
+                        for (name, bytes) in files {
+                            let mut file = name.clone();
                             let mut n = 2;
                             while !used.insert(file.clone()) {
-                                file = format!("{name} {n}{suffix}.png");
+                                let (stem, ext) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+                                file = format!("{stem} {n}.{ext}");
                                 n += 1;
                             }
-                            if let Err(err) = std::fs::write(folder.join(&file), png) {
+                            if let Err(err) = std::fs::write(folder.join(&file), bytes) {
                                 return e.set_status(format!("Export failed: {err}"));
                             }
                         }
-                        e.set_status(format!("Exported {count} images to {}", folder.display()));
+                        e.set_status(format!("Exported {count} files to {}", folder.display()));
                     }, cx);
                 })
                 .ok();
@@ -396,30 +464,138 @@ impl Editor {
         }, cx);
     }
 
-    /// Export section of the properties panel: scale and the export button.
-    pub(crate) fn export_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let targets = self.export_targets();
-        let label: SharedString = match targets.as_slice() {
-            [(_, name)] => format!("Export {name}").into(),
-            many => format!("Export {} layers", many.len()).into(),
+    /// Writes `list` as the export settings of every selected layer.
+    fn set_export_settings(&mut self, list: Vec<ExportSetting>, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.engine.borrow().selection().iter().map(|id| id.to_string()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let updates: Vec<serde_json::Value> = ids.iter().map(|id| serde_json::json!({"id": id, "export_settings": list})).collect();
+        self.run(serde_json::json!({"command": "update_nodes", "updates": updates}), cx);
+    }
+
+    /// One row of the Export section: size, format and (for saved settings) a remove button.
+    fn export_row(&mut self, index: Option<usize>, setting: ExportSetting, list: Vec<ExportSetting>, cx: &mut Context<Self>) -> gpui::Div {
+        let key = index.map_or("adhoc".to_string(), |i| i.to_string());
+        let raster = setting.format.is_raster();
+        let trigger = |label: SharedString| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(3.))
+                .bg(rgb(BG_FIELD))
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .child(div().text_color(rgb(TEXT)).child(label))
+                .child(div().text_color(rgb(TEXT_MUTED)).child("▾"))
         };
-        let trigger = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(24.))
-            .px(px(6.))
-            .rounded(px(3.))
-            .bg(rgb(BG_FIELD))
-            .hover(|s| s.bg(rgb(BG_HOVER)))
-            .child(div().text_color(rgb(TEXT)).child(scale_label(self.export_scale)))
-            .child(div().text_color(rgb(TEXT_MUTED)).child("▾"));
-        let options = EXPORT_SCALES.iter().map(|s| SharedString::from(scale_label(*s))).collect();
-        let selected = EXPORT_SCALES.iter().position(|s| *s == self.export_scale);
-        let scale = self.dropdown("export-scale", trigger, options, selected, |e, i, cx| {
-            e.export_scale = EXPORT_SCALES[i];
-            cx.notify();
+        let scale_label_text: SharedString = match setting.constraint.kind {
+            ConstraintType::Scale => scale_label(setting.constraint.value),
+            ConstraintType::Width => format!("{}w", setting.constraint.value),
+            ConstraintType::Height => format!("{}h", setting.constraint.value),
+        }
+        .into();
+        // Edits go to the saved list, or to the panel's own state.
+        let edit = move |this: &mut Editor, f: Box<dyn Fn(&mut ExportSetting)>, cx: &mut Context<Editor>| match index {
+            Some(i) => {
+                let mut list = list.clone();
+                if let Some(s) = list.get_mut(i) {
+                    f(s);
+                }
+                this.set_export_settings(list, cx);
+            }
+            None => {
+                let mut s = this.adhoc_setting();
+                f(&mut s);
+                this.export_format = s.format;
+                this.export_scale = s.constraint.value;
+            }
+        };
+        let edit = std::rc::Rc::new(edit);
+        let scale = if raster {
+            let selected = EXPORT_SCALES.iter().position(|s| setting.constraint.kind == ConstraintType::Scale && *s == setting.constraint.value);
+            let options = EXPORT_SCALES.iter().map(|s| SharedString::from(scale_label(*s))).collect();
+            let edit = edit.clone();
+            let old = setting.clone();
+            self.dropdown(&format!("export-scale-{key}"), trigger(scale_label_text), options, selected, move |this, i, cx| {
+                let old = old.clone();
+                edit(this, Box::new(move |s| {
+                    let was_auto = old.suffix == auto_suffix(old.format, old.constraint.value) && old.constraint.kind == ConstraintType::Scale;
+                    s.constraint = ExportConstraint { kind: ConstraintType::Scale, value: EXPORT_SCALES[i] };
+                    if was_auto || old.suffix.is_empty() {
+                        s.suffix = auto_suffix(s.format, EXPORT_SCALES[i]);
+                    }
+                }), cx);
+            }, cx)
+        } else {
+            div().child(div().h(px(24.)).flex().items_center().px(px(6.)).text_color(rgb(TEXT_MUTED)).child("Vector"))
+        };
+        let formats = ExportFormat::ALL;
+        let selected = formats.iter().position(|f| *f == setting.format);
+        let options = formats.iter().map(|f| SharedString::from(f.label())).collect();
+        let old = setting.clone();
+        let format = self.dropdown(&format!("export-fmt-{key}"), trigger(setting.format.label().into()), options, selected, move |this, i, cx| {
+            let old = old.clone();
+            edit(this, Box::new(move |s| {
+                let was_auto = old.suffix == auto_suffix(old.format, old.constraint.value);
+                s.format = formats[i];
+                if was_auto {
+                    s.suffix = auto_suffix(s.format, s.constraint.value);
+                }
+            }), cx);
         }, cx);
+        let mut row = div().flex().items_center().gap(px(8.)).child(scale.w(px(72.))).child(format.w(px(72.)));
+        if let Some(i) = index {
+            let remove = icon_button(format!("export-rm-{i}"), "−").on_click(cx.listener(move |this, _, _, cx| {
+                let mut list = this.engine.borrow().selection().first().and_then(|id| this.engine.borrow().document().get(*id).map(|n| n.props.export_settings.clone())).unwrap_or_default();
+                if i < list.len() {
+                    list.remove(i);
+                }
+                this.set_export_settings(list, cx);
+            }));
+            row = row.child(div().flex_1()).child(remove);
+        }
+        row
+    }
+
+    /// Export section of the properties panel: the selected layer's export
+    /// settings (add, edit, remove) and the export button.
+    pub(crate) fn export_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let jobs = self.export_jobs();
+        let layer_selected = !self.engine.borrow().selection().is_empty();
+        let saved: Vec<ExportSetting> = {
+            let e = self.engine.borrow();
+            e.selection().first().and_then(|id| e.document().get(*id)).map(|n| n.props.export_settings.clone()).unwrap_or_default()
+        };
+        let label: SharedString = match jobs.as_slice() {
+            [(_, name, _)] => format!("Export {name}").into(),
+            many => format!("Export {} files", many.len()).into(),
+        };
+        let mut head = header("Export");
+        if layer_selected {
+            let add = icon_button("add-export", "+").on_click(cx.listener(|this, _, _, cx| {
+                let mut list = {
+                    let e = this.engine.borrow();
+                    e.selection().first().and_then(|id| e.document().get(*id)).map(|n| n.props.export_settings.clone()).unwrap_or_default()
+                };
+                let next = if list.is_empty() { this.adhoc_setting() } else { ExportSetting { suffix: "@2x".into(), constraint: ExportConstraint { kind: ConstraintType::Scale, value: 2.0 }, ..Default::default() } };
+                list.push(next);
+                this.set_export_settings(list, cx);
+            }));
+            head = head.child(add);
+        }
+        let mut s = div().flex().flex_col().gap(px(8.)).px(px(16.)).py(px(12.)).border_b_1().border_color(rgb(BORDER)).child(head);
+        if saved.is_empty() {
+            let row = self.export_row(None, self.adhoc_setting(), Vec::new(), cx);
+            s = s.child(row);
+        } else {
+            for (i, setting) in saved.iter().enumerate() {
+                let row = self.export_row(Some(i), setting.clone(), saved.clone(), cx);
+                s = s.child(row);
+            }
+        }
         let button = div()
             .id("export-button")
             .flex()
@@ -435,25 +611,13 @@ impl Editor {
             .overflow_hidden()
             .child(label)
             .on_click(cx.listener(|e, _, _, cx| e.export_selection(cx)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(12.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(div().text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child("Export"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(scale.w(px(72.)))
-                    .child(div().text_color(rgb(TEXT_MUTED)).child("PNG")),
-            )
-            .child(button)
+        s.child(button)
     }
+}
+
+/// File name suffix a size gets by default ("@2x"); none at 1x or for vector formats.
+fn auto_suffix(format: ExportFormat, scale: f64) -> String {
+    if format.is_raster() && scale != 1.0 { format!("@{}", scale_label(scale)) } else { String::new() }
 }
 
 #[cfg(test)]

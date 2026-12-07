@@ -307,6 +307,22 @@ impl FreegmaServer {
         self.call(Command::AddComponentProperty(p.0), &peer).await
     }
 
+    #[tool(description = "Import SVG markup or an .svg file as a FRAME with groups, vectors (fills, strokes, gradients) and images.")]
+    async fn import_svg(&self, p: Parameters<ImportSvgParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ImportSvg(p.0), &peer).await
+    }
+
+    #[tool(description = "Export layers or pages as PNG, JPG, SVG or PDF (text becomes outlines). \
+        Without `format`, uses each layer's export_settings.")]
+    async fn export_nodes(&self, p: Parameters<ExportNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ExportNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "CSS (or Tailwind classes) for a layer, like a design handoff inspect panel.")]
+    async fn get_css(&self, p: Parameters<GetCssParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::GetCss(p.0), &peer).await
+    }
+
     #[tool(description = "Place an image (PNG, JPEG, WebP, GIF) as a new rectangle with an image fill, at its natural size \
         unless width/height are given. Takes an absolute file path or base64 data.")]
     async fn create_image(&self, p: Parameters<CreateImageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {

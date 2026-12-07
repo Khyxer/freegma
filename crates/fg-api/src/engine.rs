@@ -1953,6 +1953,9 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             let id = create(tx, spec, parent, p.index.unwrap_or(usize::MAX), &mut out)?;
             json!({"id": id.to_string(), "image_hash": hash, "width": width, "height": height})
         }
+        Command::ImportSvg(p) => crate::io::import_svg(tx, p)?,
+        Command::ExportNodes(p) => crate::io::export_nodes(tx, p)?,
+        Command::GetCss(p) => crate::io::get_css(tx, p)?,
         Command::SetCurrentPage(p) => {
             let id = tx.resolve(&p.page)?;
             if tx.doc.node(id)?.kind != NodeKind::Page {

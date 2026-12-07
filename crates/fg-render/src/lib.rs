@@ -9,6 +9,12 @@ pub mod cpu;
 pub mod boolean;
 pub mod images;
 pub mod text;
+pub mod svg;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pdf;
+pub mod export;
+#[cfg(test)]
+mod svg_tests;
 
 use fg_model::Document;
 pub use vello_cpu::peniko::Fill;

@@ -154,6 +154,60 @@ impl Editor {
     }
 }
 
+/// SVG markup on the clipboard (text that starts with `<svg`, or an XML prolog containing it).
+pub(crate) fn looks_like_svg(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<svg") || ((t.starts_with("<?xml") || t.starts_with("<!DOCTYPE svg")) && t.contains("<svg"))
+}
+
+pub(crate) fn is_svg_path(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+impl Editor {
+    /// Imports SVG documents (markup or .svg files), side by side, the first
+    /// centered on `at` (default: the view center) inside the frame under it.
+    /// One undo step; the new frames get selected.
+    pub(crate) fn import_svgs(&mut self, inputs: Vec<(String, Option<String>)>, at: Option<kurbo::Point>, cx: &mut Context<Self>) {
+        let at = at.unwrap_or_else(|| self.view_center());
+        let parent = self.frame_at_point(at);
+        let origin = self.engine.borrow().document().page_transform(parent).inverse() * at;
+        let mut commands = vec![];
+        let mut x = None;
+        for (svg, name) in inputs {
+            let Some((w, h)) = fg_api::svg_size(&svg) else {
+                self.set_status("Skipped: not a valid SVG".into());
+                continue;
+            };
+            let left = *x.get_or_insert(origin.x - w / 2.0);
+            let mut cmd = json!({"command": "import_svg", "svg": svg, "parent": parent.to_string(), "x": left.round(), "y": (origin.y - h / 2.0).round()});
+            if let Some(n) = name {
+                cmd["name"] = n.into();
+            }
+            commands.push(cmd);
+            x = Some(left + w + GAP);
+        }
+        if commands.is_empty() {
+            return;
+        }
+        let Some(r) = self.run(json!({"command": "batch", "label": "Import SVG", "commands": commands}), cx) else { return };
+        let ids: Vec<fg_model::NodeId> = r["results"].as_array().into_iter().flatten().filter_map(|r| r["id"].as_str()?.parse().ok()).collect();
+        self.engine.borrow_mut().select(ids);
+    }
+
+    /// Reads .svg files into (markup, name) pairs.
+    pub(crate) fn read_svg_files(&mut self, paths: &[PathBuf]) -> Vec<(String, Option<String>)> {
+        let mut out = vec![];
+        for p in paths.iter().filter(|p| is_svg_path(p)) {
+            match std::fs::read_to_string(p) {
+                Ok(s) => out.push((s, p.file_stem().map(|s| s.to_string_lossy().to_string()))),
+                Err(e) => self.set_status(format!("Skipped {}: {e}", p.display())),
+            }
+        }
+        out
+    }
+}
+
 pub(crate) fn is_image_path(p: &std::path::Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())

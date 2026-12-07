@@ -40,7 +40,7 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         "vector_paths" => kind == NodeKind::Vector,
         "boolean_operation" => kind == NodeKind::BooleanOperation,
         "is_mask" => !matches!(kind, NodeKind::Page | NodeKind::Document),
-        "explicit_variable_modes" | "bound_variables" => kind != NodeKind::Document,
+        "explicit_variable_modes" | "bound_variables" | "export_settings" => kind != NodeKind::Document,
         "fills" | "strokes" | "fill_style_id" | "stroke_style_id" | "stroke_weight" | "stroke_align" | "stroke_cap" | "stroke_join" | "dash_pattern" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
         }

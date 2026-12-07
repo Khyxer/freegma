@@ -7,6 +7,7 @@
 pub mod assets;
 mod color;
 mod document;
+pub mod export;
 mod images;
 mod ops;
 mod props;
@@ -17,6 +18,7 @@ pub use assets::{Asset, VariableType};
 pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use images::{ImageAsset, MAX_IMAGE_SIDE, sample_png};
+pub use export::{ConstraintType, ExportConstraint, ExportFormat, ExportSetting};
 pub use ops::Op;
 pub use text_style::{TextCase, TextDecoration, TextStyle, TextStyleRange};
 pub use vector::{VectorPath, WindingRule, has_open_subpath, parse_paths, path_to_svg, paths_bounds};
