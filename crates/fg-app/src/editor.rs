@@ -6,6 +6,7 @@ use crate::text_edit::{self, TextEdit, TextEditEvent};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::*;
 use crate::tools::{Handle, Tool};
+use crate::vector_edit::{self as vedit, Part, PointRef, VectorEdit};
 use fg_api::live::LiveRequest;
 use fg_api::{Command, Engine, Response};
 use fg_model::{Document, NodeId, NodeKind};
@@ -40,6 +41,8 @@ pub(crate) enum Drag {
     /// Dragging children of an auto layout frame: reorder instead of moving.
     Reorder { parent: NodeId, ids: Vec<NodeId>, index: Option<usize>, gesture: String },
     Text,
+    /// Dragging a vector anchor or handle; `paths` are the page-space paths at the start.
+    VectorPoint { id: NodeId, target: PointRef, part: Part, start: KPoint, paths: vedit::Paths, rules: Vec<fg_model::WindingRule>, gesture: String, moved: bool },
 }
 
 pub struct Editor {
@@ -75,6 +78,8 @@ pub struct Editor {
     pub(crate) assets_tab_open: bool,
     /// Path being drawn with the pen tool.
     pub(crate) pen: Option<crate::pen::Pen>,
+    /// Vector whose points are being edited.
+    pub(crate) vector_edit: Option<VectorEdit>,
     /// Open dropdown menu (by key), and the last one closed by clicking outside it.
     pub(crate) open_menu: Option<String>,
     pub(crate) menu_closed: Option<(String, Instant)>,
@@ -146,6 +151,7 @@ impl Editor {
             // FG_LEFT_TAB=assets opens the assets tab at startup (handy for demos/tests).
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
             pen: None,
+            vector_edit: None,
             open_menu: None,
             menu_closed: None,
             asset_query: String::new(),
@@ -338,6 +344,9 @@ impl Editor {
     }
 
     fn handle_at_many(&self, p: Point<Pixels>) -> Option<Handle> {
+        if self.vector_edit.is_some() {
+            return None;
+        }
         if self.engine.borrow().selection().len() < 2 {
             return None;
         }
@@ -355,7 +364,7 @@ impl Editor {
         let [id] = engine.selection() else { return None };
         let doc = engine.document();
         let n = doc.get(*id)?;
-        if matches!(n.kind, NodeKind::Page | NodeKind::Document) || n.props.locked {
+        if matches!(n.kind, NodeKind::Page | NodeKind::Document) || n.props.locked || self.vector_edit.is_some() {
             return None;
         }
         let t = self.page_to_window() * doc.page_transform(*id);
@@ -478,6 +487,10 @@ impl Editor {
             cx.notify();
             return;
         }
+        if self.vector_edit.is_some() && self.vector_key(key, m.shift, ctrl, cx) {
+            cx.notify();
+            return;
+        }
         match key {
             "z" if ctrl && m.shift => {
                 self.run(json!({"command": "redo"}), cx);
@@ -552,6 +565,7 @@ impl Editor {
                         let key = self.next_gesture("text");
                         self.start_text_edit(id, key, true, window, cx);
                     }
+                    Some((id, NodeKind::Vector, _)) => self.vector_edit = Some(VectorEdit { id, selected: None }),
                     Some((_, _, children)) if !children.is_empty() => self.engine.borrow_mut().select(children),
                     _ => {}
                 }
@@ -752,6 +766,7 @@ impl Editor {
 
     /// Tool change from the user: finishes a path being drawn first.
     pub(crate) fn switch_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.vector_edit = None;
         if tool != Tool::Pen {
             self.finish_pen(cx);
         }
@@ -775,6 +790,136 @@ impl Editor {
         if let Some(id) = created_id(&r) {
             self.engine.borrow_mut().select(vec![id]);
         }
+    }
+
+    // ---- Vector point editing -------------------------------------------------------
+
+    /// A vector's paths as anchors in page coordinates, with their fill rules.
+    fn vector_paths_page(&self, id: NodeId) -> Option<(vedit::Paths, Vec<fg_model::WindingRule>)> {
+        let e = self.engine.borrow();
+        let doc = e.document();
+        let n = doc.get(id).filter(|n| n.kind == NodeKind::Vector)?;
+        let mut paths = vec![];
+        let mut rules = vec![];
+        for vp in &n.props.vector_paths {
+            paths.push(vedit::from_bez(&vp.parse().ok()?));
+            rules.push(vp.winding_rule);
+        }
+        vedit::transform(&mut paths, doc.page_transform(id));
+        Some((paths, rules))
+    }
+
+    /// Writes page-space paths back to the vector (the engine then refits its box).
+    fn write_vector(&mut self, id: NodeId, paths: &vedit::Paths, rules: &[fg_model::WindingRule], gesture: &str, cx: &mut Context<Self>) {
+        let to_local = self.engine.borrow().document().page_transform(id).inverse();
+        let vps: Vec<Value> = paths
+            .iter()
+            .zip(rules)
+            .filter(|(subs, _)| !subs.is_empty())
+            .map(|(subs, rule)| json!({"data": fg_model::path_to_svg(&(to_local * vedit::to_bez(subs))), "winding_rule": rule}))
+            .collect();
+        self.run_merged(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "vector_paths": vps}]}), Some(gesture), cx);
+    }
+
+    /// Leaves point editing when its vector is gone or no longer the selection.
+    fn check_vector_edit(&mut self) {
+        if let Some(ve) = &self.vector_edit {
+            let e = self.engine.borrow();
+            let ok = e.selection() == [ve.id] && e.document().get(ve.id).is_some_and(|n| n.kind == NodeKind::Vector);
+            drop(e);
+            if !ok {
+                self.vector_edit = None;
+            }
+        }
+    }
+
+    /// Mouse down while editing points: grabs a handle, an anchor or a segment
+    /// (which gets a new point). Returns false when the click missed (point
+    /// editing ends and the click selects as usual).
+    fn mouse_down_vector(&mut self, ev: &MouseDownEvent, p: KPoint, cx: &mut Context<Self>) -> bool {
+        let Some(ve) = self.vector_edit.clone() else { return false };
+        let Some((mut paths, rules)) = self.vector_paths_page(ve.id) else {
+            self.vector_edit = None;
+            return false;
+        };
+        let r = HANDLE_HIT / self.camera.get().zoom;
+        let gesture = self.next_gesture("vector");
+        let handle = vedit::visible_handles(&paths, ve.selected).into_iter().find(|h| h.3.distance(p) <= r);
+        let anchor = vedit::anchors(&paths)
+            .map(|(pr, a)| (pr, a.p.distance(p)))
+            .filter(|(_, d)| *d <= r)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(pr, _)| pr);
+        let (target, part) = if let Some((pr, part, _, _)) = handle {
+            (pr, part)
+        } else if let Some(pr) = anchor {
+            if ev.click_count >= 2 {
+                vedit::toggle_smooth(&mut paths, pr);
+                self.write_vector(ve.id, &paths, &rules, &gesture, cx);
+            }
+            (pr, Part::Anchor)
+        } else if let Some((pr, t, _)) = vedit::nearest_segment(&paths, p, r) {
+            let Some(n) = vedit::insert_anchor(&mut paths, pr, t) else { return true };
+            self.write_vector(ve.id, &paths, &rules, &gesture, cx);
+            (n, Part::Anchor)
+        } else {
+            self.vector_edit = None;
+            return false;
+        };
+        if part == Part::Anchor {
+            self.vector_edit = Some(VectorEdit { selected: Some(target), ..ve.clone() });
+        }
+        self.drag = Some(Drag::VectorPoint { id: ve.id, target, part, start: p, paths, rules, gesture, moved: false });
+        true
+    }
+
+    /// Keys while editing points. Returns true when handled.
+    fn vector_key(&mut self, key: &str, shift: bool, ctrl: bool, cx: &mut Context<Self>) -> bool {
+        let Some(ve) = self.vector_edit.clone() else { return false };
+        match key {
+            "escape" | "enter" => self.vector_edit = None,
+            "backspace" | "delete" => {
+                let Some(r) = ve.selected else { return true };
+                let Some((mut paths, rules)) = self.vector_paths_page(ve.id) else { return true };
+                if vedit::delete_anchor(&mut paths, r) == vedit::Deleted::Empty {
+                    self.vector_edit = None;
+                    self.run(json!({"command": "delete_nodes", "ids": [ve.id.to_string()]}), cx);
+                } else {
+                    let gesture = self.next_gesture("vector");
+                    self.write_vector(ve.id, &paths, &rules, &gesture, cx);
+                    self.vector_edit = Some(VectorEdit { selected: None, ..ve });
+                }
+            }
+            "left" | "right" | "up" | "down" if !ctrl => {
+                let Some(r) = ve.selected else { return true };
+                let Some((mut paths, rules)) = self.vector_paths_page(ve.id) else { return true };
+                let step = if shift { 10.0 } else { 1.0 };
+                let d = match key {
+                    "left" => Vec2::new(-step, 0.0),
+                    "right" => Vec2::new(step, 0.0),
+                    "up" => Vec2::new(0.0, -step),
+                    _ => Vec2::new(0.0, step),
+                };
+                vedit::move_anchor(&mut paths, r, d);
+                self.write_vector(ve.id, &paths, &rules, "vector-nudge", cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Path, anchors (selected ones highlighted) and handle lines to draw while editing points.
+    #[allow(clippy::type_complexity)]
+    fn vector_preview(&self) -> Option<(kurbo::BezPath, Vec<(KPoint, bool)>, Vec<(KPoint, KPoint)>)> {
+        let ve = self.vector_edit.as_ref()?;
+        let (paths, _) = self.vector_paths_page(ve.id)?;
+        let mut path = kurbo::BezPath::new();
+        for subs in &paths {
+            path.extend(vedit::to_bez(subs));
+        }
+        let anchors = vedit::anchors(&paths).map(|(r, a)| (a.p, ve.selected == Some(r))).collect();
+        let handles = vedit::visible_handles(&paths, ve.selected).into_iter().map(|(_, _, a, h)| (a, h)).collect();
+        Some((path, anchors, handles))
     }
 
     pub(crate) fn set_tool(&mut self, tool: Tool) {
@@ -874,7 +1019,11 @@ impl Editor {
                     self.start_text_edit(id, gesture, false, window, cx);
                 }
             }
-            Tool::Move | Tool::Hand => self.mouse_down_select(ev, p, window, cx),
+            Tool::Move | Tool::Hand => {
+                if !self.mouse_down_vector(ev, p, cx) {
+                    self.mouse_down_select(ev, p, window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -926,6 +1075,11 @@ impl Editor {
                     let local = self.text_local(id, ev.position);
                     edit.clone().update(cx, |e, cx| e.mouse_down(local.x, local.y, false, 2, cx));
                 }
+                return;
+            }
+            if kind == Some(NodeKind::Vector) {
+                self.engine.borrow_mut().select(vec![id]);
+                self.vector_edit = Some(VectorEdit { id, selected: None });
                 return;
             }
         }
@@ -1096,6 +1250,28 @@ impl Editor {
                 self.drag = Some(Drag::Marquee { start, current: p });
                 cx.notify();
             }
+            Some(Drag::VectorPoint { id, target, part, start, paths, rules, gesture, mut moved }) => {
+                let d = p - start;
+                // A small jitter on a click doesn't move the point.
+                moved |= d.hypot() * self.camera.get().zoom >= 2.0;
+                if moved {
+                    let mut new = paths.clone();
+                    match part {
+                        Part::Anchor => {
+                            let d = Vec2::new(d.x.round(), d.y.round());
+                            let d = if shift { if d.x.abs() > d.y.abs() { Vec2::new(d.x, 0.0) } else { Vec2::new(0.0, d.y) } } else { d };
+                            vedit::move_anchor(&mut new, target, d);
+                        }
+                        _ => {
+                            let anchor = vedit::get(&paths, target).map_or(p, |a| a.p);
+                            let to = if shift { anchor + crate::pen::snap_45(p - anchor) } else { p };
+                            vedit::move_handle(&mut new, target, part, to, ev.modifiers.alt);
+                        }
+                    }
+                    self.write_vector(id, &new, &rules, &gesture, cx);
+                }
+                self.drag = Some(Drag::VectorPoint { id, target, part, start, paths, rules, gesture, moved });
+            }
             Some(Drag::Text) => {
                 if let Some((edit, _)) = &self.text_edit {
                     let id = edit.read(cx).node;
@@ -1247,9 +1423,12 @@ impl Editor {
                 out.push(Overlay { corners: c, color: COMPONENT, width: 1.0, label: None, dashed: true });
             }
         }
-        let editing = self.text_edit.is_some();
+        let editing = self.text_edit.is_some() || self.vector_edit.is_some();
+        let vector_id = self.vector_edit.as_ref().map(|v| v.id);
         for id in engine.selection() {
-            if let Some(c) = corners(*id) {
+            if Some(*id) != vector_id
+                && let Some(c) = corners(*id)
+            {
                 let purple = doc.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet));
                 out.push(Overlay { corners: c, color: if purple { COMPONENT } else { ACCENT }, width: if editing { 1.0 } else { 1.5 }, label: None, dashed: false });
             }
@@ -1321,6 +1500,7 @@ impl Editor {
     }
 
     fn canvas_element(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.check_vector_edit();
         let (overlays, handles, marquee, size_label, animating) = self.overlays();
         let labels: Vec<(KPoint, String, u32)> = {
             let e = self.engine.borrow();
@@ -1347,14 +1527,15 @@ impl Editor {
         }
         let pen_preview = self.pen.as_ref().map(|pen| {
             let path = pen.path(if pen.dragging { None } else { pen.hover });
-            let anchors: Vec<KPoint> = pen.anchors.iter().map(|a| a.p).collect();
+            let anchors: Vec<(KPoint, bool)> = pen.anchors.iter().enumerate().map(|(i, a)| (a.p, i == 0)).collect();
             let handles: Vec<(KPoint, KPoint)> = pen
                 .anchors
                 .iter()
-                .filter_map(|a| Some((a.handle_in?, a.handle_out?)))
+                .flat_map(|a| [a.handle_in, a.handle_out].into_iter().flatten().map(move |h| (a.p, h)))
                 .collect();
             (path, anchors, handles)
         });
+        let pen_preview = pen_preview.or_else(|| self.vector_preview());
         let guides = self.guides.clone();
         let engine = self.engine.clone();
         let camera = self.camera.get();

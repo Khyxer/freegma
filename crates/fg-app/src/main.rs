@@ -24,6 +24,7 @@ mod text_field;
 mod text_util;
 mod theme;
 mod tools;
+mod vector_edit;
 
 use editor::Editor;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};

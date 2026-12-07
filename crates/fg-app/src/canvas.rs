@@ -535,7 +535,9 @@ pub fn paint_frame_labels(labels: &[(kurbo::Point, String, u32)], camera: &Camer
 
 /// Pen tool preview: the path so far (page coordinates), its anchors and the
 /// handle lines of smooth points.
-pub fn paint_pen(path: &kurbo::BezPath, anchors: &[kurbo::Point], handles: &[(kurbo::Point, kurbo::Point)], camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
+/// Path being drawn or edited: the path, its anchors (`true` = highlighted)
+/// and handle lines (anchor → handle).
+pub fn paint_pen(path: &kurbo::BezPath, anchors: &[(kurbo::Point, bool)], handles: &[(kurbo::Point, kurbo::Point)], camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
     let to_screen = |p: kurbo::Point| {
         let (x, y) = camera.page_to_screen(p.x, p.y);
         point(bounds.origin.x + px(x as f32), bounds.origin.y + px(y as f32))
@@ -571,14 +573,12 @@ pub fn paint_pen(path: &kurbo::BezPath, anchors: &[kurbo::Point], handles: &[(ku
             if let Ok(p) = pb.build() {
                 window.paint_path(p, rgb(crate::theme::ACCENT));
             }
-            for end in [*a, *b] {
-                let c = to_screen(end);
-                window.paint_quad(gpui::fill(Bounds::new(point(c.x - px(2.5), c.y - px(2.5)), size(px(5.), px(5.))), rgb(crate::theme::ACCENT)).corner_radii(px(2.5)));
-            }
+            let c = to_screen(*b);
+            window.paint_quad(gpui::fill(Bounds::new(point(c.x - px(2.5), c.y - px(2.5)), size(px(5.), px(5.))), rgb(crate::theme::ACCENT)).corner_radii(px(2.5)));
         }
-        for (i, a) in anchors.iter().enumerate() {
+        for (a, highlighted) in anchors {
             let c = to_screen(*a);
-            let fill = if i == 0 { rgb(crate::theme::ACCENT) } else { rgb(0xffffff) };
+            let fill = if *highlighted { rgb(crate::theme::ACCENT) } else { rgb(0xffffff) };
             window.paint_quad(
                 gpui::fill(Bounds::new(point(c.x - px(3.5), c.y - px(3.5)), size(px(7.), px(7.))), fill)
                     .border_widths(px(1.))

@@ -154,21 +154,17 @@ Hecho:
 - herramienta pluma (P): lógica pura en `fg-app/src/pen.rs` (testeada), vista previa en
   `canvas::paint_pen`; al terminar crea un VECTOR con `create_nodes` en el frame del primer punto;
 - imágenes: `.fgm` zip, fills de imagen (FILL/FIT/CROP/TILE), `create_image`/`add_image`,
-  arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
+  arrastrar archivos, Ctrl+Shift+K y pegar imágenes;
+- edición de puntos de vectores: lógica pura en `fg-app/src/vector_edit.rs` (testeada). Doble clic
+  o Enter sobre un VECTOR entra; Esc/Enter o clic fuera sale. Arrastrar anclas/handles (Alt rompe
+  la simetría, Shift restringe), clic en un segmento lo divide, doble clic en un ancla alterna
+  esquina/suave, Supr borra el ancla (si no quedan puntos borra la capa), flechas la mueven. Las
+  anclas no se cachean: se leen del documento en coordenadas de página en cada uso, y se escriben
+  con el `page_transform` actual (así `normalize_vectors` puede mover el box sin romper nada).
 
 Pendiente (orden propuesto):
-1. Edición de puntos de vectores (siguiente bloque). Plan acordado:
-   - Entrar con doble clic o Enter sobre un VECTOR seleccionado; salir con Esc/Enter o clic fuera.
-     Estado `vector_edit: Option<VectorEdit { id, subpaths }>` en `Editor`.
-   - Conversión pura y testeada BezPath ↔ anclas (reutilizar `pen::Anchor`, más un flag `closed`
-     por subpath) en `pen.rs` o un `vector_edit.rs` nuevo. Guardar las anclas en coordenadas
-     **locales** del nodo y mapear con `page_transform` en cada frame, porque `normalize_vectors`
-     mueve x/y y reescribe los paths en cada cambio.
-   - Arrastrar ancla o handle → `update_nodes` con `vector_paths` usando `run_merged` con un
-     gesture (un solo undo por arrastre). Alt rompe la simetría de handles; Supr borra un ancla;
-     clic sobre un segmento lo divide (`CubicBez::subdivide` / `subsegment` de kurbo).
-   - Dibujar con `canvas::paint_pen` (ya pinta path, anclas y líneas de handles).
-   - Después: que la pluma pueda continuar un path abierto existente.
+1. Que la pluma continúe un path abierto existente (desde un extremo en modo edición) y
+   selección múltiple de puntos (Shift+clic, marquesina) en la edición de vectores.
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
@@ -196,7 +192,10 @@ Deuda conocida:
   objetos; no continúa paths existentes ni permite romper la simetría de handles (Alt).
 - Vectores: se re-parsean los paths en cada render (cachear si pesa); con varios paths se usa
   la regla de relleno del primero; `spread` de sombras no aplica a vectores; no hay redes
-  vectoriales (vertices/segments) ni edición de puntos todavía.
+  vectoriales (vertices/segments).
+- Edición de puntos: sin probar a mano (solo tests y captura del dibujo); un solo punto
+  seleccionado; sin snapping de puntos; doble clic sobre un segmento inserta un punto y luego
+  alterna su tipo; los rectángulos/elipses no se convierten a vector al hacer doble clic.
 - Imágenes: falta editar el recorte (CROP) sobre el canvas; la primera decodificación de una
   imagen grande puede bloquear el hilo de UI si le toca un tile síncrono (precalentar en
   segundo plano); copiar y pegar entre documentos no lleva las imágenes; `fg exec add_image`

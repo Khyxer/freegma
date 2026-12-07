@@ -101,7 +101,7 @@ impl Pen {
     }
 }
 
-fn segment(path: &mut BezPath, a: &Anchor, b: &Anchor) {
+pub(crate) fn segment(path: &mut BezPath, a: &Anchor, b: &Anchor) {
     if a.handle_out.is_none() && b.handle_in.is_none() {
         path.line_to(b.p);
     } else {
@@ -109,7 +109,7 @@ fn segment(path: &mut BezPath, a: &Anchor, b: &Anchor) {
     }
 }
 
-fn snap_45(d: Vec2) -> Vec2 {
+pub(crate) fn snap_45(d: Vec2) -> Vec2 {
     let len = d.hypot();
     if len == 0.0 {
         return d;
