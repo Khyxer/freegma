@@ -65,6 +65,8 @@ Auto layout (prefer it for UI: no coordinates to compute, content reflows)
 - "primary_axis_align_items" (MIN, CENTER, MAX, SPACE_BETWEEN) distributes along the direction; "counter_axis_align_items" (MIN, CENTER, MAX) aligns across it.
 - Sizing per layer: "layout_sizing_horizontal"/"layout_sizing_vertical" = FIXED (use width/height), HUG (fit content: auto layout frames, text) or FILL (stretch inside an auto layout parent).
 - x/y of children in auto layout are computed for you; "layout_positioning": "ABSOLUTE" opts a child out.
+- "layout_wrap": "WRAP" (HORIZONTAL, fixed width) flows children into rows; "counter_axis_spacing" is the row gap. min_width/max_width/min_height/max_height limit HUG and FILL sizes.
+- Outside auto layout, "constraints": {"horizontal": MIN|MAX|CENTER|STRETCH|SCALE, "vertical": ...} say how a layer follows its frame when the frame (or an instance) is resized. "layout_grids" adds column/row/grid guides to a frame.
 - Example card: {"type":"FRAME","layout_mode":"VERTICAL","item_spacing":12,"padding_left":24,"padding_right":24,"padding_top":24,"padding_bottom":24,"width":320,"layout_sizing_vertical":"HUG","children":[{"type":"TEXT","characters":"Title","font_size":20,"font_weight":700},{"type":"TEXT","characters":"Body","layout_sizing_horizontal":"FILL"}]}
 
 Styles and variables (design tokens; prefer them for colors, type and spacing a design repeats)
@@ -774,5 +776,81 @@ mod tests {
         exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": rect, "width": 50}]})).unwrap();
         assert_eq!(color(&e, inner), json!("#000000"));
         assert_eq!(e.document().get(inner).unwrap().props.width, 50.0);
+    }
+
+    fn bx(e: &Engine, id: &str) -> (f64, f64, f64, f64) {
+        let p = node_props(e, id);
+        (p.x, p.y, p.width, p.height)
+    }
+
+    #[test]
+    fn constraints_follow_frame_and_instance_resizes() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "width": 100, "height": 100, "children": [
+            {"type": "RECTANGLE", "x": 10, "y": 10, "width": 20, "height": 20, "constraints": {"horizontal": "MAX", "vertical": "STRETCH"}},
+            {"type": "RECTANGLE", "x": 40, "y": 40, "width": 20, "height": 20, "constraints": {"horizontal": "SCALE", "vertical": "CENTER"}},
+            {"type": "RECTANGLE", "x": 0, "y": 0, "width": 10, "height": 10}]}]})).unwrap();
+        let f = r["created"][0]["id"].as_str().unwrap().to_string();
+        let kids: Vec<String> = r["created"][0]["children"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": f, "width": 200, "height": 150}]})).unwrap();
+        assert_eq!(bx(&e, &kids[0]), (110.0, 10.0, 20.0, 70.0));
+        assert_eq!(bx(&e, &kids[1]), (80.0, 65.0, 40.0, 20.0));
+        assert_eq!(bx(&e, &kids[2]), (0.0, 0.0, 10.0, 10.0));
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(bx(&e, &kids[0]), (10.0, 10.0, 20.0, 20.0));
+
+        // An instance resized: its layers follow the constraints, and stay there after component edits.
+        let c = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "COMPONENT", "width": 100, "height": 40, "children": [
+            {"type": "RECTANGLE", "x": 80, "y": 10, "width": 10, "height": 10, "constraints": {"horizontal": "MAX", "vertical": "MIN"}}]}]})).unwrap();
+        let comp = c["created"][0]["id"].as_str().unwrap().to_string();
+        let crect = c["created"][0]["children"][0]["id"].as_str().unwrap().to_string();
+        let i = exec(&mut e, json!({"command": "create_instance", "component": comp})).unwrap();
+        let inst = i["created"][0]["id"].as_str().or(i["id"].as_str()).map(String::from).unwrap_or_else(|| panic!("{i}"));
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": inst, "width": 300}]})).unwrap();
+        let inner = e.document().get(inst.parse().unwrap()).unwrap().children[0].to_string();
+        assert_eq!(bx(&e, &inner).0, 280.0);
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": crect, "height": 15}]})).unwrap();
+        assert_eq!((bx(&e, &inner).0, bx(&e, &inner).3), (280.0, 15.0));
+        assert!(node_props(&e, &inner).overridden.is_empty(), "constraints aren't overrides");
+    }
+
+    #[test]
+    fn auto_layout_wrap_and_min_max() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "layout_mode": "HORIZONTAL", "layout_wrap": "WRAP",
+            "width": 100, "layout_sizing_vertical": "HUG", "item_spacing": 10, "counter_axis_spacing": 5, "children": [
+            {"type": "RECTANGLE", "width": 40, "height": 20},
+            {"type": "RECTANGLE", "width": 40, "height": 30},
+            {"type": "RECTANGLE", "width": 40, "height": 20}]}]})).unwrap();
+        let f = r["created"][0]["id"].as_str().unwrap().to_string();
+        let kids: Vec<String> = r["created"][0]["children"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(bx(&e, &kids[1]), (50.0, 0.0, 40.0, 30.0));
+        assert_eq!(bx(&e, &kids[2]), (0.0, 35.0, 40.0, 20.0), "third wraps below the tallest of row 1");
+        assert_eq!(bx(&e, &f).3, 55.0);
+
+        // FILL children share space but respect max_width; the frame respects min_width.
+        let r = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "layout_mode": "HORIZONTAL", "width": 300, "height": 20, "children": [
+            {"type": "RECTANGLE", "height": 20, "layout_sizing_horizontal": "FILL", "max_width": 50},
+            {"type": "RECTANGLE", "height": 20, "layout_sizing_horizontal": "FILL"}]},
+            {"type": "FRAME", "layout_mode": "VERTICAL", "layout_sizing_horizontal": "HUG", "layout_sizing_vertical": "HUG", "min_width": 120, "children": [
+            {"type": "RECTANGLE", "width": 10, "height": 10}]}]})).unwrap();
+        let a = r["created"][0]["children"][0]["id"].as_str().unwrap().to_string();
+        let b = r["created"][0]["children"][1]["id"].as_str().unwrap().to_string();
+        assert_eq!((bx(&e, &a).2, bx(&e, &b).2, bx(&e, &b).0), (50.0, 250.0, 50.0));
+        let hug = r["created"][1]["id"].as_str().unwrap().to_string();
+        assert_eq!((bx(&e, &hug).2, bx(&e, &hug).3), (120.0, 10.0));
+    }
+
+    #[test]
+    fn resizing_a_group_scales_its_children() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "ref": "a", "x": 0, "y": 0, "width": 50, "height": 50},
+            {"type": "RECTANGLE", "ref": "b", "x": 50, "y": 50, "width": 50, "height": 50}]})).unwrap();
+        let g = exec(&mut e, json!({"command": "group_nodes", "ids": ["1:2", "1:3"]})).unwrap();
+        let g = g["id"].as_str().map(String::from).unwrap_or_else(|| panic!("{g}"));
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": g, "width": 200}]})).unwrap();
+        assert_eq!(bx(&e, &g).2, 200.0);
+        assert_eq!(bx(&e, "1:3").0, 100.0);
     }
 }

@@ -196,6 +196,21 @@ props! {
     layout_sizing_vertical: LayoutSizing = LayoutSizing::Fixed,
     /// Children of auto layout frames: ABSOLUTE opts out of the flow (keeps its x/y).
     layout_positioning: LayoutPositioning = LayoutPositioning::Auto,
+    /// Auto layout (HORIZONTAL, fixed width): WRAP flows children onto new rows.
+    layout_wrap: LayoutWrap = LayoutWrap::NoWrap,
+    /// Auto layout with WRAP: gap between rows, in pixels.
+    counter_axis_spacing: f64 = 0.0,
+    /// Auto layout with WRAP: AUTO packs rows at the top; SPACE_BETWEEN spreads them.
+    counter_axis_align_content: AlignContent = AlignContent::Auto,
+    /// Size limits for auto layout frames and their children (null = none).
+    min_width: Option<f64> = None,
+    max_width: Option<f64> = None,
+    min_height: Option<f64> = None,
+    max_height: Option<f64> = None,
+    /// How the layer follows its frame when the frame is resized (not in auto layout).
+    constraints: Constraints = Constraints::default(),
+    /// Frames: column/row/grid guides, e.g. [{"pattern":"COLUMNS","count":12,"gutter_size":20,"offset":0,"alignment":"STRETCH"}].
+    layout_grids: Vec<LayoutGrid> = Vec::new(),
     /// Instances only: the main component they mirror. Changing it swaps the instance to another component.
     component_id: Option<crate::NodeId> = None,
     /// Inside instances (managed by Freegma): the node in the main component this layer mirrors.
@@ -277,6 +292,121 @@ pub enum LayoutSizing {
 pub enum LayoutPositioning {
     Auto,
     Absolute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LayoutWrap {
+    NoWrap,
+    Wrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AlignContent {
+    Auto,
+    SpaceBetween,
+}
+
+/// Figma's ConstraintType: MIN = left/top, MAX = right/bottom, STRETCH = both, SCALE = proportional.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ConstraintType {
+    #[default]
+    Min,
+    Center,
+    Max,
+    Stretch,
+    Scale,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Constraints {
+    #[serde(default)]
+    pub horizontal: ConstraintType,
+    #[serde(default)]
+    pub vertical: ConstraintType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GridPattern {
+    Columns,
+    Rows,
+    Grid,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum GridAlignment {
+    Min,
+    Max,
+    Center,
+    #[default]
+    Stretch,
+}
+
+fn default_grid_color() -> Color {
+    Color { r: 1.0, g: 0.0, b: 0.0, a: 0.1 }
+}
+fn default_grid_count() -> u32 {
+    5
+}
+fn default_grid_size() -> f64 {
+    10.0
+}
+fn default_gutter() -> f64 {
+    20.0
+}
+
+/// A layout grid of a frame (Figma's LayoutGrid). COLUMNS/ROWS: `count` bands
+/// separated by `gutter_size`; with STRETCH they fill the frame minus `offset`
+/// on both sides, otherwise each is `section_size` wide and aligned MIN/CENTER/MAX
+/// (offset from that side). GRID: square cells of `section_size`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LayoutGrid {
+    pub pattern: GridPattern,
+    #[serde(default = "default_grid_size")]
+    pub section_size: f64,
+    #[serde(default = "default_grid_count")]
+    pub count: u32,
+    #[serde(default = "default_gutter")]
+    pub gutter_size: f64,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub alignment: GridAlignment,
+    #[serde(default = "default_grid_color")]
+    pub color: Color,
+    #[serde(default = "yes")]
+    pub visible: bool,
+}
+
+impl LayoutGrid {
+    /// Bands (start, size) along one axis of a frame of length `len`:
+    /// columns for COLUMNS (x), rows for ROWS (y), cells for GRID.
+    pub fn bands(&self, len: f64) -> Vec<(f64, f64)> {
+        if self.pattern == GridPattern::Grid {
+            let s = self.section_size.max(1.0);
+            let n = (len / s).ceil().min(2000.0) as usize;
+            return (0..n).map(|i| (i as f64 * s, s)).collect();
+        }
+        let n = self.count.clamp(1, 1000) as usize;
+        let gutters = self.gutter_size * (n - 1) as f64;
+        let (start, size) = match self.alignment {
+            GridAlignment::Stretch => (self.offset, ((len - 2.0 * self.offset - gutters) / n as f64).max(0.0)),
+            a => {
+                let total = self.section_size * n as f64 + gutters;
+                let start = match a {
+                    GridAlignment::Min => self.offset,
+                    GridAlignment::Max => len - self.offset - total,
+                    _ => (len - total) / 2.0,
+                };
+                (start, self.section_size)
+            }
+        };
+        (0..n).map(|i| (start + i as f64 * (size + self.gutter_size), size)).collect()
+    }
 }
 
 /// How a shape is painted. The JSON schema is written by hand (below) to keep it compact.

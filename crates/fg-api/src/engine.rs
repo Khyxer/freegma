@@ -657,8 +657,28 @@ fn sync_props(tx: &mut Tx, target: NodeId, src: NodeId, root: bool) -> Result<()
         let inv = tx.doc.apply(&Op::SetKind { id: target, kind: sn.kind })?;
         tx.revert.push(inv);
     }
-    let smap = props_map(&sn.props);
+    let mut smap = props_map(&sn.props);
     let tmap = props_map(&t.props);
+    // A resized instance: its layers follow their constraints (like Figma).
+    if !root
+        && let (Some(tp), Some(sp)) = (t.parent, sn.parent)
+        && !(is_auto_layout(tx.doc, tp) && sn.props.layout_positioning == LayoutPositioning::Auto)
+    {
+        let (tpn, spn) = (tx.doc.node(tp)?, tx.doc.node(sp)?);
+        let (old, new) = ((spn.props.width, spn.props.height), (tpn.props.width, tpn.props.height));
+        if old != new {
+            let q = &sn.props;
+            let cons = if spn.kind == NodeKind::Group {
+                fg_model::Constraints { horizontal: fg_model::ConstraintType::Scale, vertical: fg_model::ConstraintType::Scale }
+            } else {
+                q.constraints
+            };
+            let (x, y, w, h) = constrained(cons, (q.x, q.y, q.width, q.height), old, new);
+            for (k, v) in [("x", x), ("y", y), ("width", w), ("height", h)] {
+                smap.insert(k.into(), json!(round2(v)));
+            }
+        }
+    }
     let mut patch = serde_json::Map::new();
     // Auto-sized text measures itself (its content may be overridden).
     let auto_text = t.kind == NodeKind::Text && sn.props.text_auto_resize != fg_model::TextAutoResize::None;
@@ -918,20 +938,136 @@ fn arrange(tx: &mut Tx, id: NodeId, depth: usize) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Positions the children of one auto layout frame and applies HUG/FILL.
-/// Returns the children whose size changed (they need their own pass).
+// ---- Constraints ----------------------------------------------------------------
+
+/// A child's new box (x, y, w, h) when its frame goes from `old` to `new` size.
+fn constrained(c: fg_model::Constraints, b: (f64, f64, f64, f64), old: (f64, f64), new: (f64, f64)) -> (f64, f64, f64, f64) {
+    use fg_model::ConstraintType as C;
+    let axis = |t: C, pos: f64, size: f64, old: f64, new: f64| match t {
+        C::Min => (pos, size),
+        C::Max => (pos + new - old, size),
+        C::Center => (pos + (new - old) / 2.0, size),
+        C::Stretch => (pos, (size + new - old).max(0.0)),
+        C::Scale if old > 0.0 => (pos * new / old, size * new / old),
+        C::Scale => (pos, size),
+    };
+    let (x, w) = axis(c.horizontal, b.0, b.2, old.0, new.0);
+    let (y, h) = axis(c.vertical, b.1, b.3, old.1, new.1);
+    (x, y, w, h)
+}
+
+/// After a frame was resized from `old`, moves/resizes its children by their
+/// constraints (auto layout flow children are left to the layout; instances
+/// follow their component through `sync_props`).
+fn resize_children(tx: &mut Tx, id: NodeId, old: (f64, f64), depth: usize) -> Result<(), ApiError> {
+    let n = tx.doc.node(id)?.clone();
+    let new = (n.props.width, n.props.height);
+    if depth > 32 || old == new || n.kind == NodeKind::Instance || !(n.kind.is_frame_like() || n.kind == NodeKind::Group) {
+        return Ok(());
+    }
+    let auto = is_auto_layout(tx.doc, id);
+    for c in n.children {
+        let cn = tx.doc.node(c)?.clone();
+        if auto && cn.props.layout_positioning == LayoutPositioning::Auto {
+            continue;
+        }
+        let q = &cn.props;
+        // Inside groups everything scales with the group.
+        let cons = if n.kind == NodeKind::Group {
+            fg_model::Constraints { horizontal: fg_model::ConstraintType::Scale, vertical: fg_model::ConstraintType::Scale }
+        } else {
+            q.constraints
+        };
+        let (x, y, w, h) = constrained(cons, (q.x, q.y, q.width, q.height), old, new);
+        if cn.kind == NodeKind::Text && (w - q.width).abs() > 0.001 && q.text_auto_resize == TextAutoResize::WidthAndHeight {
+            let inv = tx.doc.apply(&Op::Set { id: c, patch: Box::new(PropsPatch { text_auto_resize: Some(TextAutoResize::Height), ..Default::default() }) })?;
+            tx.revert.push(inv);
+        }
+        set_box(tx, c, Some(x), Some(y), Some(w), Some(h))?;
+        tx.touched.push(c);
+        if cn.kind == NodeKind::Text {
+            fit_text(tx, c)?;
+        } else if !cn.children.is_empty() {
+            resize_children(tx, c, (q.width, q.height), depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+fn clamp_size(v: f64, (min, max): (Option<f64>, Option<f64>)) -> f64 {
+    let v = max.map_or(v, |m| v.min(m));
+    min.map_or(v, |m| v.max(m)).max(0.0)
+}
+
+/// Splits `sizes` (main-axis lengths) into rows that fit `inner` with `gap`.
+fn wrap_lines(sizes: &[f64], inner: f64, gap: f64) -> Vec<Vec<usize>> {
+    let mut lines: Vec<Vec<usize>> = vec![];
+    let mut used = 0.0;
+    for (i, s) in sizes.iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if used + gap + s <= inner + 0.001 => {
+                line.push(i);
+                used += gap + s;
+            }
+            _ => {
+                lines.push(vec![i]);
+                used = *s;
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(vec![]);
+    }
+    lines
+}
+
+/// Shares `free` among FILL items, respecting their min/max (items that hit a
+/// limit keep it and the rest share what's left).
+fn share_fill(free: f64, items: &[(usize, (Option<f64>, Option<f64>))], out: &mut [f64]) {
+    let mut pool: Vec<(usize, (Option<f64>, Option<f64>))> = items.to_vec();
+    let mut free = free;
+    while !pool.is_empty() {
+        let share = (free / pool.len() as f64).max(0.0);
+        match pool.iter().position(|(_, lim)| (clamp_size(share, *lim) - share).abs() > 1e-9) {
+            Some(k) => {
+                let (i, lim) = pool.remove(k);
+                out[i] = clamp_size(share, lim);
+                free -= out[i];
+            }
+            None => {
+                for (i, _) in &pool {
+                    out[*i] = share;
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Positions the children of one auto layout frame and applies HUG/FILL,
+/// min/max sizes and wrapping. Returns the children whose size changed
+/// (they need their own pass).
 fn layout_frame(tx: &mut Tx, id: NodeId) -> Result<Vec<NodeId>, ApiError> {
+    use fg_model::{AlignContent, LayoutWrap, Props};
     let f = tx.doc.node(id)?.clone();
     let p = &f.props;
     let horizontal = p.layout_mode == LayoutMode::Horizontal;
-    let flow: Vec<NodeId> = f
+    let nodes: Vec<fg_model::Node> = f
         .children
         .iter()
-        .copied()
-        .filter(|c| tx.doc.get(*c).is_some_and(|n| n.props.visible && n.props.layout_positioning == LayoutPositioning::Auto))
+        .filter_map(|c| tx.doc.get(*c))
+        .filter(|n| n.props.visible && n.props.layout_positioning == LayoutPositioning::Auto)
+        .cloned()
         .collect();
-    // (main, cross) helpers.
     let mc = |w: f64, h: f64| if horizontal { (w, h) } else { (h, w) };
+    // (main, cross) limits of a layer.
+    let lim = |q: &Props| {
+        if horizontal {
+            ((q.min_width, q.max_width), (q.min_height, q.max_height))
+        } else {
+            ((q.min_height, q.max_height), (q.min_width, q.max_width))
+        }
+    };
     let (pad_main0, pad_main1, pad_cross0, pad_cross1) = if horizontal {
         (p.padding_left, p.padding_right, p.padding_top, p.padding_bottom)
     } else {
@@ -949,93 +1085,136 @@ fn layout_frame(tx: &mut Tx, id: NodeId) -> Result<Vec<NodeId>, ApiError> {
             (n.props.layout_sizing_vertical, n.props.layout_sizing_horizontal)
         }
     };
-    let n = flow.len();
-    let gaps = p.item_spacing * n.saturating_sub(1) as f64;
+    let (flim_main, flim_cross) = lim(p);
+    let n = nodes.len();
+    let gap = p.item_spacing;
+    let wrap = horizontal && p.layout_wrap == LayoutWrap::Wrap && sizing_main != LayoutSizing::Hug;
+    let base: Vec<(f64, f64)> = nodes.iter().map(|c| mc(c.props.width, c.props.height)).collect();
+    let fill_main: Vec<bool> = nodes.iter().map(|c| sizing_main != LayoutSizing::Hug && child_sizing(c).0 == LayoutSizing::Fill).collect();
+    let fill_cross: Vec<bool> = nodes.iter().map(|c| sizing_cross != LayoutSizing::Hug && child_sizing(c).1 == LayoutSizing::Fill).collect();
 
-    // Frame size (HUG) from children.
-    let (mut fw_main, mut fw_cross) = mc(p.width, p.height);
-    let sizes: Vec<(f64, f64)> = flow.iter().map(|c| {
-        let cn = tx.doc.get(*c).expect("flow child");
-        mc(cn.props.width, cn.props.height)
-    }).collect();
+    // Main sizes: own size (within limits), FILL children share each row's free space.
+    let mut mains: Vec<f64> = nodes.iter().zip(&base).map(|(c, s)| clamp_size(s.0, lim(&c.props).0)).collect();
+    let mut fw_main = mc(p.width, p.height).0;
     if sizing_main == LayoutSizing::Hug {
-        fw_main = pad_main0 + pad_main1 + gaps + sizes.iter().map(|s| s.0).sum::<f64>();
+        fw_main = pad_main0 + pad_main1 + gap * n.saturating_sub(1) as f64 + mains.iter().sum::<f64>();
     }
-    if sizing_cross == LayoutSizing::Hug {
-        fw_cross = pad_cross0 + pad_cross1 + sizes.iter().map(|s| s.1).fold(0.0, f64::max);
-    }
+    fw_main = clamp_size(fw_main, flim_main);
     let inner_main = (fw_main - pad_main0 - pad_main1).max(0.0);
-    let inner_cross = (fw_cross - pad_cross0 - pad_cross1).max(0.0);
+    let lines = if wrap {
+        // FILL children wrap at their minimum width.
+        let flow_sizes: Vec<f64> = (0..n).map(|i| if fill_main[i] { lim(&nodes[i].props).0 .0.unwrap_or(0.0) } else { mains[i] }).collect();
+        wrap_lines(&flow_sizes, inner_main, gap)
+    } else {
+        vec![(0..n).collect::<Vec<_>>()]
+    };
+    for line in &lines {
+        let fills: Vec<(usize, (Option<f64>, Option<f64>))> = line.iter().filter(|i| fill_main[**i]).map(|i| (*i, lim(&nodes[*i].props).0)).collect();
+        if !fills.is_empty() {
+            let fixed: f64 = line.iter().filter(|i| !fill_main[**i]).map(|i| mains[*i]).sum();
+            share_fill(inner_main - gap * line.len().saturating_sub(1) as f64 - fixed, &fills, &mut mains);
+        }
+    }
 
-    // FILL children share the free space along the main axis.
-    let fills: Vec<bool> = flow.iter().map(|c| sizing_main != LayoutSizing::Hug && child_sizing(tx.doc.get(*c).expect("child")).0 == LayoutSizing::Fill).collect();
-    let fixed_total: f64 = sizes.iter().zip(&fills).filter(|(_, f)| !**f).map(|(s, _)| s.0).sum();
-    let fill_count = fills.iter().filter(|f| **f).count();
-    let fill_size = if fill_count > 0 { ((inner_main - gaps - fixed_total) / fill_count as f64).max(0.0) } else { 0.0 };
+    // Cross size of the frame (before children, for FILL across).
+    let mut fw_cross = clamp_size(mc(p.width, p.height).1, flim_cross);
+    let inner_cross_fixed = (fw_cross - pad_cross0 - pad_cross1).max(0.0);
 
-    let mut mains: Vec<f64> = sizes.iter().zip(&fills).map(|(s, f)| if *f { fill_size } else { s.0 }).collect();
-    let crosses: Vec<f64> = flow
-        .iter()
-        .zip(&sizes)
-        .map(|(c, s)| {
-            let fill_cross = sizing_cross != LayoutSizing::Hug && child_sizing(tx.doc.get(*c).expect("child")).1 == LayoutSizing::Fill;
-            if fill_cross { inner_cross } else { s.1 }
-        })
-        .collect();
-
-    // Text whose width is set by the layout re-wraps; measure its new height.
+    // Apply sizes. Text whose width is set by the layout re-wraps: measure its height.
     let mut refills = vec![];
-    for (i, c) in flow.iter().enumerate() {
-        let cn = tx.doc.get(*c).expect("child").clone();
-        let (cw, ch) = if horizontal { (mains[i], crosses[i]) } else { (crosses[i], mains[i]) };
+    let mut actual: Vec<(f64, f64)> = Vec::with_capacity(n);
+    for (i, cn) in nodes.iter().enumerate() {
+        let cross = if fill_cross[i] && !wrap { clamp_size(inner_cross_fixed, lim(&cn.props).1) } else { clamp_size(base[i].1, lim(&cn.props).1) };
+        let (cw, ch) = if horizontal { (mains[i], cross) } else { (cross, mains[i]) };
         let width_driven = (cw - cn.props.width).abs() > 0.001;
-        if cn.kind == fg_model::NodeKind::Text && width_driven {
+        let (w, h) = if cn.kind == fg_model::NodeKind::Text && width_driven {
             let mut props = cn.props.clone();
             props.width = cw;
             if props.text_auto_resize == fg_model::TextAutoResize::WidthAndHeight {
                 props.text_auto_resize = fg_model::TextAutoResize::Height;
-                let inv = tx.doc.apply(&Op::Set { id: *c, patch: Box::new(PropsPatch { text_auto_resize: Some(props.text_auto_resize), ..Default::default() }) })?;
+                let inv = tx.doc.apply(&Op::Set { id: cn.id, patch: Box::new(PropsPatch { text_auto_resize: Some(props.text_auto_resize), ..Default::default() }) })?;
                 tx.revert.push(inv);
             }
             let (_, h) = fg_render::text::measure(&props);
-            let cross_fill = child_sizing(&cn).1 == LayoutSizing::Fill;
-            let new_h = if horizontal && cross_fill { ch } else { h };
-            if !horizontal {
-                mains[i] = h;
+            let new_h = if horizontal && fill_cross[i] && !wrap { ch } else { h };
+            set_box(tx, cn.id, None, None, Some(cw), Some(new_h))?;
+            (cw, new_h)
+        } else {
+            if width_driven || (ch - cn.props.height).abs() > 0.001 {
+                set_box(tx, cn.id, None, None, Some(cw), Some(ch))?;
+                refills.push(cn.id);
             }
-            set_box(tx, *c, None, None, Some(cw), Some(new_h))?;
-        } else if width_driven || (ch - cn.props.height).abs() > 0.001 {
-            set_box(tx, *c, None, None, Some(cw), Some(ch))?;
-            refills.push(*c);
-        }
-    }
-    // Recompute hug size if text heights changed it.
-    if sizing_main == LayoutSizing::Hug {
-        fw_main = pad_main0 + pad_main1 + gaps + mains.iter().sum::<f64>();
+            (cw, ch)
+        };
+        actual.push(mc(w, h));
     }
 
-    // Distribute along the main axis.
-    let total: f64 = mains.iter().sum::<f64>() + gaps;
-    let (mut cursor, gap) = match p.primary_axis_align_items {
-        PrimaryAlign::Min => (pad_main0, p.item_spacing),
-        PrimaryAlign::Center => (pad_main0 + (inner_main - total) / 2.0, p.item_spacing),
-        PrimaryAlign::Max => (pad_main0 + inner_main - total, p.item_spacing),
-        PrimaryAlign::SpaceBetween if n > 1 => (pad_main0, (inner_main - mains.iter().sum::<f64>()) / (n - 1) as f64),
-        PrimaryAlign::SpaceBetween => (pad_main0, 0.0),
+    // Rows (one without wrap): their cross size, FILL-across children stretch to it.
+    let mut line_cross: Vec<f64> = lines
+        .iter()
+        .map(|l| l.iter().filter(|i| !(wrap && fill_cross[**i])).map(|i| actual[*i].1).fold(0.0, f64::max))
+        .collect();
+    if wrap {
+        for (li, line) in lines.iter().enumerate() {
+            for &i in line.iter().filter(|i| fill_cross[**i]) {
+                let c = clamp_size(line_cross[li], lim(&nodes[i].props).1);
+                line_cross[li] = line_cross[li].max(c);
+                set_box(tx, nodes[i].id, None, None, None, Some(c))?;
+                actual[i].1 = c;
+                refills.push(nodes[i].id);
+            }
+        }
+    }
+    let row_gap = p.counter_axis_spacing;
+    let block = if wrap { line_cross.iter().sum::<f64>() + row_gap * lines.len().saturating_sub(1) as f64 } else { line_cross[0] };
+    if sizing_main == LayoutSizing::Hug {
+        fw_main = clamp_size(pad_main0 + pad_main1 + gap * n.saturating_sub(1) as f64 + actual.iter().map(|a| a.0).sum::<f64>(), flim_main);
+    }
+    if sizing_cross == LayoutSizing::Hug {
+        fw_cross = clamp_size(pad_cross0 + pad_cross1 + block, flim_cross);
+    }
+    let inner_cross = (fw_cross - pad_cross0 - pad_cross1).max(0.0);
+    let inner_main = (fw_main - pad_main0 - pad_main1).max(0.0);
+
+    // Position rows along the cross axis, children along each row.
+    let (mut row_pos, row_step) = match p.counter_axis_align_content {
+        AlignContent::SpaceBetween if wrap && lines.len() > 1 => (pad_cross0, (inner_cross - line_cross.iter().sum::<f64>()) / (lines.len() - 1) as f64),
+        _ if wrap => {
+            let free = inner_cross - block;
+            let off = match p.counter_axis_align_items {
+                CounterAlign::Min => 0.0,
+                CounterAlign::Center => free / 2.0,
+                CounterAlign::Max => free,
+            };
+            (pad_cross0 + off, row_gap)
+        }
+        _ => (pad_cross0, 0.0),
     };
-    for (i, c) in flow.iter().enumerate() {
-        let cross_size = {
-            let cn = tx.doc.get(*c).expect("child");
-            mc(cn.props.width, cn.props.height).1
+    for (li, line) in lines.iter().enumerate() {
+        let lc = if wrap { line_cross[li] } else { inner_cross };
+        let k = line.len();
+        let sum: f64 = line.iter().map(|i| actual[*i].0).sum();
+        let total = sum + gap * k.saturating_sub(1) as f64;
+        let (mut cursor, step) = match p.primary_axis_align_items {
+            PrimaryAlign::Min => (pad_main0, gap),
+            PrimaryAlign::Center => (pad_main0 + (inner_main - total) / 2.0, gap),
+            PrimaryAlign::Max => (pad_main0 + inner_main - total, gap),
+            PrimaryAlign::SpaceBetween if k > 1 => (pad_main0, (inner_main - sum) / (k - 1) as f64),
+            PrimaryAlign::SpaceBetween => (pad_main0, 0.0),
         };
-        let cross = match p.counter_axis_align_items {
-            CounterAlign::Min => pad_cross0,
-            CounterAlign::Center => pad_cross0 + (inner_cross - cross_size) / 2.0,
-            CounterAlign::Max => pad_cross0 + inner_cross - cross_size,
-        };
-        let (x, y) = if horizontal { (cursor, cross) } else { (cross, cursor) };
-        set_box(tx, *c, Some(x), Some(y), None, None)?;
-        cursor += mains[i] + gap;
+        for &i in line {
+            let cs = actual[i].1;
+            let cross = row_pos
+                + match p.counter_axis_align_items {
+                    CounterAlign::Min => 0.0,
+                    CounterAlign::Center => (lc - cs) / 2.0,
+                    CounterAlign::Max => lc - cs,
+                };
+            let (x, y) = if horizontal { (cursor, cross) } else { (cross, cursor) };
+            set_box(tx, nodes[i].id, Some(x), Some(y), None, None)?;
+            cursor += actual[i].0 + step;
+        }
+        row_pos += lc + row_step;
     }
 
     let (fw, fh) = if horizontal { (fw_main, fw_cross) } else { (fw_cross, fw_main) };
@@ -1441,8 +1620,13 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                         patch.overridden = Some(overridden);
                     }
                 }
+                let old = (node.props.width, node.props.height);
+                let resized = patch.width.is_some() || patch.height.is_some();
                 tx.apply(Op::Set { id, patch: Box::new(patch) })?;
                 fit_text(tx, id)?;
+                if resized {
+                    resize_children(tx, id, old, 0)?;
+                }
                 n += 1;
             }
             json!({"updated": n})
