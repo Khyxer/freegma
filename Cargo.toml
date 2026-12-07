@@ -21,6 +21,7 @@ fg-mcp = { path = "crates/fg-mcp" }
 schemars = "1"
 kurbo = "0.13"
 fg-api = { path = "crates/fg-api" }
+fg-library = { path = "crates/fg-library" }
 vello_cpu = { version = "0.4", features = ["multithreading"] }
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland", "x11"] }

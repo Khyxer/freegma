@@ -1,0 +1,13 @@
+[package]
+name = "fg-library"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fg-model.workspace = true
+fg-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+sha1_smol.workspace = true

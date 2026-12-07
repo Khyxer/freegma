@@ -1646,6 +1646,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fg-library"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "fg-model",
+ "fg-render",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+]
+
+[[package]]
 name = "fg-mcp"
 version = "0.0.1"
 dependencies = [
