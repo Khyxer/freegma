@@ -223,6 +223,38 @@ mod tests {
     }
 
     #[test]
+    fn per_corner_radii_and_null_resets() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "width": 100, "height": 100, "fills": ["#FF0000"], "corner_radius": 40, "top_left_radius": 0}
+        ]}))
+        .unwrap();
+        let id: fg_model::NodeId = "1:2".parse().unwrap();
+        let props = |e: &Engine| e.document().get(id).unwrap().props.clone();
+        assert_eq!(props(&e).corner_radii(), [0.0, 40.0, 40.0, 40.0]);
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        assert!(tree.as_str().unwrap().contains("top_left_radius=0"), "{tree}");
+
+        // Pixels: the top-left corner is square, the bottom-right one is rounded.
+        let page = e.current_page();
+        let img = image_rgba(&fg_render::cpu::export_png(e.document(), page, 1.0, 1000, None).unwrap().png);
+        assert_eq!(img(1, 1)[0], 255, "square corner");
+        assert_eq!(img(98, 98)[3], 0, "rounded corner");
+
+        // Saved and loaded with the document.
+        let back = Document::from_bytes(&e.document().to_bytes(), 1).unwrap();
+        assert_eq!(back.get(id).unwrap().props.corner_radii(), [0.0, 40.0, 40.0, 40.0]);
+
+        // null goes back to the uniform radius; a uniform radius resets every corner.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "top_left_radius": null, "bottom_left_radius": 5}]})).unwrap();
+        assert_eq!(props(&e).corner_radii(), [40.0, 40.0, 40.0, 5.0]);
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "corner_radius": 8}]})).unwrap();
+        assert_eq!(props(&e).corner_radii(), [8.0; 4]);
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(props(&e).corner_radii(), [40.0, 40.0, 40.0, 5.0], "one undo step");
+    }
+
+    #[test]
     fn vectors_keep_paths_and_box_in_sync() {
         let mut e = Engine::new(Document::new(1));
         exec(&mut e, json!({"command": "create_nodes", "nodes": [

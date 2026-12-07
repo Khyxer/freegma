@@ -9,6 +9,13 @@ use crate::Color;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// A field present in a patch is a change, even when it's `null`: for
+/// optional properties (line_height, the per-corner radii…) `null` means
+/// "back to automatic". Plain `Option` would read `null` as "leave as is".
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 macro_rules! props {
     ($( $(#[$m:meta])* $field:ident : $ty:ty = $default:expr ),* $(,)?) => {
         #[derive(Clone, Debug, PartialEq)]
@@ -28,12 +35,23 @@ macro_rules! props {
         pub struct PropsPatch {
             $(
                 $(#[$m])*
-                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
                 pub $field: Option<$ty>,
             )*
         }
 
         impl Props {
+            /// Radii of the four corners (top-left, top-right, bottom-right, bottom-left).
+            pub fn corner_radii(&self) -> [f64; 4] {
+                let r = self.corner_radius;
+                [
+                    self.top_left_radius.unwrap_or(r),
+                    self.top_right_radius.unwrap_or(r),
+                    self.bottom_right_radius.unwrap_or(r),
+                    self.bottom_left_radius.unwrap_or(r),
+                ]
+            }
+
             /// Applies `patch` and returns the patch that undoes it.
             pub fn apply(&mut self, patch: &PropsPatch) -> PropsPatch {
                 let mut inverse = PropsPatch::default();
@@ -122,8 +140,13 @@ props! {
     is_mask: bool = false,
     /// Vectors only: the shape's paths.
     vector_paths: Vec<crate::VectorPath> = Vec::new(),
-    /// Corner radius in pixels (rectangles and frames).
+    /// Corner radius in pixels (rectangles and frames). Setting it resets the per-corner radii.
     corner_radius: f64 = 0.0,
+    /// Per-corner radii (Figma's topLeftRadius…); null = corner_radius.
+    top_left_radius: Option<f64> = None,
+    top_right_radius: Option<f64> = None,
+    bottom_right_radius: Option<f64> = None,
+    bottom_left_radius: Option<f64> = None,
     /// Frames only: hide children outside the frame bounds.
     clips_content: bool = false,
     /// Text only: the text content.

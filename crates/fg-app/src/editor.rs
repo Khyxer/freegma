@@ -80,6 +80,8 @@ pub struct Editor {
     pub(crate) pen: Option<crate::pen::Pen>,
     /// Vector whose points are being edited.
     pub(crate) vector_edit: Option<VectorEdit>,
+    /// Properties panel: per-corner radius fields shown.
+    pub(crate) corners_expanded: bool,
     /// Open right-click menu.
     pub(crate) context_menu: Option<crate::context_menu::ContextMenu>,
     /// Layer or page being renamed in the left panel.
@@ -165,6 +167,7 @@ impl Editor {
             vector_edit: None,
             renaming: None,
             context_menu: None,
+            corners_expanded: false,
             layer_drop: None,
             recovery_version: None,
             export_scale: 1.0,
@@ -1686,9 +1689,13 @@ impl Editor {
                     }
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },
-                "x" | "y" | "rotation" | "corner_radius" | "stroke_weight" | "font_size" | "letter_spacing" | "item_spacing" => match num() {
+                "x" | "y" | "rotation" | "stroke_weight" | "font_size" | "letter_spacing" | "item_spacing" => match num() {
                     Some(v) => u[prop] = v.into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
+                },
+                "corner_radius" | "top_left_radius" | "top_right_radius" | "bottom_right_radius" | "bottom_left_radius" => match num() {
+                    Some(v) if v >= 0.0 => u[prop] = v.into(),
+                    _ => return self.set_status(format!("'{value}' is not a valid radius")),
                 },
                 "width" | "height" => match num() {
                     Some(v) if v >= 0.0 => {

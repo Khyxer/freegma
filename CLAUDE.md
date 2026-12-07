@@ -79,11 +79,21 @@ crates/
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
   todavía no se ha ejecutado en un navegador).
 
+- **Acciones del editor** (`fg-app/src/actions.rs`): enum `Action` con etiqueta, atajo
+  (`keys()`, única fuente de los atajos con modificadores), disponibilidad y `perform()`. El
+  teclado (`on_key` → `Action::from_keys`) y los menús contextuales (`context_menu.rs`) las usan;
+  una paleta de comandos o menú de app futuro también debería. Las teclas sueltas (herramientas,
+  flechas, Enter, Esc, espacio) siguen en `on_key`.
+- **`PropsPatch` y null:** un campo presente es un cambio aunque sea `null` (`present()` en
+  `props.rs`); en propiedades `Option` (line_height, radios por esquina) `null` = automático.
+- **`move_nodes`:** `index` cuenta entre los *otros* hijos del padre (vale para varias capas);
+  `keep_position` conserva la posición en la página (lo usa el panel de capas).
+
 - **Esquemas MCP:** las descripciones que ven los agentes salen de los doc comments (`props!`,
   `commands.rs`). `Paint`, `Effect`, `NodeSpec` y `UpdateSpec` tienen `JsonSchema` escrito a mano
   para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
   `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`). Al agregar
-  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~37 KB hoy).
+  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~39 KB hoy).
 
 ## Mapa rápido de archivos
 
@@ -97,6 +107,9 @@ crates/
 - Render: `fg-render/src/cpu.rs` (`draw_node` → efectos/blend; `draw_content` → fills, sombras
   interiores, hijos con máscaras, texto, trazos; `draw_paint` → sólido/gradiente/imagen).
 - Panel de estilos (pinturas, efectos, blend, dropdown genérico): `fg-app/src/style_panel.rs`.
+  Widgets comunes de paneles (section, header, labeled, botones, Tooltip): `widgets.rs`.
+  Panel izquierdo (páginas y capas, renombrar, arrastrar): `layers.rs`. Archivo/export: `file_ops.rs`.
+  Atajos y acciones: `actions.rs`; menús contextuales: `context_menu.rs`.
   Campos de texto: `Editor::field(key)` + `apply_field` / `apply_style_field` en `editor.rs`.
 - Interacción del canvas: `on_mouse_down/move/up` y `on_key` en `fg-app/src/editor.rs`; overlays en
   `fg-app/src/canvas.rs`. Importar imágenes: `fg-app/src/image_import.rs`. Pluma: `pen.rs`.
@@ -165,7 +178,16 @@ Hecho:
   aviso de cambios sin guardar (también al cerrar la ventana), guardado atómico (tmp + rename),
   copia de recuperación cada 20 s en `~/.local/share/freegma/recovery/` que se carga sola al abrir
   si es más nueva que el archivo, panel Export (escala 0,5x–4x, PNG; selección o página) con
-  Ctrl+Shift+E, y Ctrl+Shift+C copia como PNG. El render del export va en un hilo de fondo.
+  Ctrl+Shift+E, y Ctrl+Shift+C copia como PNG. El render del export va en un hilo de fondo;
+- panel de capas: renombrar (doble clic o Ctrl+R, también páginas), bloquear y ocultar con iconos,
+  arrastrar (zonas encima/dentro/debajo; soltar en una página mueve las capas allí), "+" crea
+  página, menú de página (renombrar, borrar; no se puede borrar la última);
+- menú contextual (canvas, capas, páginas); orden (Ctrl+[ ], Ctrl+Shift+[ ]), ocultar/bloquear
+  (Ctrl+Shift+H/L), Shift+1 encuadra la página y Shift+2 la selección;
+- alinear y distribuir (barra arriba del panel de propiedades, Alt+A/H/D/W/V/S, Alt+Shift+H/V),
+  comandos `align_nodes`, `distribute_nodes`, `reorder_nodes` (también para agentes);
+- radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
+  reinicia), con campos en el panel ("Mixed" cuando difieren).
 
 Pendiente (orden propuesto):
 0. Hacia "uso diario real" (prioridad del usuario, ver "Camino a 100 %" abajo).
@@ -177,9 +199,8 @@ Pendiente (orden propuesto):
 5. Prototipado; multiplayer y servidor; versión web.
 
 Camino a 100 % (diseño funcional de uso diario, sin prototipado ni multiplayer), en orden:
-- Lo básico que falta: panel de capas (renombrar con doble clic, bloquear, arrastrar para
-  reordenar/reparentar), páginas (crear/renombrar/borrar), alinear y distribuir, radios por
-  esquina, Shift+A ya existe; zoom a selección (Shift+2) y menú contextual.
+- Pendiente menor de lo básico: duplicar páginas, reordenar páginas arrastrando, selección por
+  rango con Shift en el panel de capas, teclado en el panel (flechas), multi-ventana/recientes.
 - Texto: selector de fuentes del sistema, estilos mixtos dentro de un texto, decoración/caso.
 - Estilos y variables; constraints; layout grids y reglas; auto layout wrap y min/max.
 - Export SVG/PDF y "export settings" guardados en el nodo (como Figma); import SVG (pegar SVG).
@@ -190,10 +211,13 @@ Deuda conocida:
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
   en la misma ventana (no hay varias ventanas ni archivos recientes); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
+- Panel de capas, menú contextual, alinear y radios: sin probar a mano (las capturas se bloquean
+  cuando el usuario está usando otra ventana: `capture.sh` ahora se niega en ese caso). El
+  arrastre en el panel no hace autoscroll en listas largas.
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa ~37 KB (bajó de 50 KB). Lo que más pesa ahora es `create_nodes`
+- `tools/list` del MCP pesa ~39 KB (bajó de 50 KB; +2 KB por reorder/align/distribute y radios). Lo que más pesa ahora es `create_nodes`
   (~15 KB, el esquema completo de propiedades) y `NodeKind` con sus descripciones.
 - Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se

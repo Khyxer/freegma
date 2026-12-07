@@ -470,18 +470,38 @@ impl Editor {
                     .child(row2(labeled("↻", rot), labeled("◐", op)))
                     .child(self.blend_row(n, cx));
                 if n.kind.is_frame_like() || n.kind == NodeKind::Rectangle {
-                    let r = self.field("corner_radius", fmt(p.corner_radius), window, cx);
-                    let mut radius_row = row2(labeled("◜", r), div().flex_1());
-                    if n.kind.is_frame_like() {
+                    let radii = p.corner_radii();
+                    let mixed = radii.iter().any(|r| *r != radii[0]);
+                    // Per-corner fields: on request, or whenever the corners differ.
+                    let expanded = self.corners_expanded || mixed;
+                    let radius = self.field("corner_radius", if mixed { "Mixed".into() } else { fmt(radii[0]) }, window, cx);
+                    let corners = svg_button("corners", crate::tools::ICON_CORNERS)
+                        .when(expanded, |d| d.bg(rgb(BG_HOVER)))
+                        .tooltip(|_, cx| cx.new(|_| Tooltip("Independent corners".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.corners_expanded = !this.corners_expanded;
+                            cx.notify();
+                        }));
+                    let left = div().flex().flex_1().min_w_0().items_center().gap(px(4.)).child(labeled("◜", radius)).child(corners);
+                    let right = if n.kind.is_frame_like() {
                         let clips = p.clips_content;
-                        radius_row = row2(
-                            div().flex_1().child(labeled("◜", self.field("corner_radius", fmt(p.corner_radius), window, cx))),
-                            toggle("clip", "Clip content", clips).on_click(cx.listener(move |this, _, _, cx| {
+                        toggle("clip", "Clip content", clips)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "clips_content": !clips}]}), cx);
-                            })),
-                        );
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().flex_1().into_any_element()
+                    };
+                    layer = layer.child(row2(left, right));
+                    if expanded {
+                        let [tl, tr, br, bl] = radii;
+                        let tl = self.field("top_left_radius", fmt(tl), window, cx);
+                        let tr = self.field("top_right_radius", fmt(tr), window, cx);
+                        let bl = self.field("bottom_left_radius", fmt(bl), window, cx);
+                        let br = self.field("bottom_right_radius", fmt(br), window, cx);
+                        layer = layer.child(row2(labeled("◜", tl), labeled("◝", tr))).child(row2(labeled("◟", bl), labeled("◞", br)));
                     }
-                    layer = layer.child(radius_row);
                 }
                 panel = panel.child(layer);
                 panel = panel.child(self.component_section(n, cx));

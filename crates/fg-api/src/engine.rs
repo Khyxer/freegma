@@ -1342,6 +1342,20 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 }
                 let mut patch = u.props;
                 let node = tx.doc.node(id)?;
+                // Like Figma: a uniform radius replaces per-corner ones.
+                if patch.corner_radius.is_some() {
+                    let np = &node.props;
+                    for (set, cur) in [
+                        (&mut patch.top_left_radius, np.top_left_radius),
+                        (&mut patch.top_right_radius, np.top_right_radius),
+                        (&mut patch.bottom_right_radius, np.bottom_right_radius),
+                        (&mut patch.bottom_left_radius, np.bottom_left_radius),
+                    ] {
+                        if set.is_none() && cur.is_some() {
+                            *set = Some(None);
+                        }
+                    }
+                }
                 let is_inst_root = node.kind == NodeKind::Instance && enclosing_instance(tx.doc, id).is_none();
                 if patch.component_id.is_some() && node.kind != NodeKind::Instance {
                     return Err(ApiError::Invalid("component_id can only be changed on an instance (to swap it)".into()));

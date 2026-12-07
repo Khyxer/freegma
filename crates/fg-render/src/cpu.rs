@@ -63,16 +63,17 @@ fn blend_mode(mode: fg_model::BlendMode) -> Option<BlendMode> {
 }
 
 /// Outline of a node in its local space, grown by `spread` (negative shrinks).
-fn node_path(kind: NodeKind, w: f64, h: f64, radius: f64, spread: f64) -> BezPath {
+fn node_path(kind: NodeKind, w: f64, h: f64, radii: [f64; 4], spread: f64) -> BezPath {
     let rect = Rect::new(-spread, -spread, w + spread, h + spread);
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return BezPath::new();
     }
     match kind {
         NodeKind::Ellipse => Ellipse::from_rect(rect).to_path(0.1),
-        _ if radius > 0.0 => {
-            let r = (radius + spread).max(0.0).min(rect.width().min(rect.height()) / 2.0);
-            RoundedRect::from_rect(rect, r).to_path(0.1)
+        _ if radii.iter().any(|r| *r > 0.0) => {
+            let max = rect.width().min(rect.height()) / 2.0;
+            let r = radii.map(|r| if r > 0.0 { (r + spread).clamp(0.0, max) } else { 0.0 });
+            RoundedRect::from_rect(rect, kurbo::RoundedRectRadii::new(r[0], r[1], r[2], r[3])).to_path(0.1)
         }
         _ => rect.to_path(0.1),
     }
@@ -97,7 +98,7 @@ pub fn outline(doc: &Document, n: &fg_model::Node, spread: f64) -> (BezPath, Fil
             };
             (out, rule)
         }
-        _ => (node_path(n.kind, p.width, p.height, p.corner_radius, spread), Fill::NonZero),
+        _ => (node_path(n.kind, p.width, p.height, p.corner_radii(), spread), Fill::NonZero),
     }
 }
 
@@ -246,7 +247,7 @@ impl CpuRenderer {
                 let (dx, dy) = (offset.x, offset.y);
                 if *spread != 0.0 && has_shape && n.kind != NodeKind::Vector {
                     // Shape-based shadow: the grown outline, offset and blurred.
-                    let path = node_path(n.kind, w, h, p.corner_radius, *spread);
+                    let path = node_path(n.kind, w, h, p.corner_radii(), *spread);
                     self.ctx.set_transform(Affine::scale(s));
                     self.ctx.push_filter_layer(blur_filter(*radius));
                     self.ctx.set_transform(Affine::translate((dx * s, dy * s)) * t);

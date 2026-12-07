@@ -27,7 +27,9 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         "layout_sizing_horizontal" | "layout_sizing_vertical" | "layout_positioning" => {
             !matches!(kind, NodeKind::Page | NodeKind::Document)
         }
-        "corner_radius" => kind.is_frame_like() || kind == NodeKind::Rectangle,
+        "corner_radius" | "top_left_radius" | "top_right_radius" | "bottom_right_radius" | "bottom_left_radius" => {
+            kind.is_frame_like() || kind == NodeKind::Rectangle
+        }
         "vector_paths" => kind == NodeKind::Vector,
         "boolean_operation" => kind == NodeKind::BooleanOperation,
         "is_mask" => !matches!(kind, NodeKind::Page | NodeKind::Document),
