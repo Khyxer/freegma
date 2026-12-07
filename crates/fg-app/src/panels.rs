@@ -4,7 +4,7 @@ use crate::editor::{Editor, fmt};
 use crate::text_field::TextField;
 use crate::theme::*;
 use crate::tools::Tool;
-use fg_model::{Node, NodeId, NodeKind, Paint, TextAlign, TextAutoResize};
+use fg_model::{Node, NodeId, NodeKind, TextAlign, TextAutoResize};
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list};
 use serde_json::json;
 
@@ -83,7 +83,7 @@ fn icon_button(id: impl Into<SharedString>, label: &'static str) -> gpui::Statef
         .child(label)
 }
 
-fn toggle(id: impl Into<SharedString>, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn toggle(id: impl Into<SharedString>, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
         .flex()
@@ -320,63 +320,6 @@ impl Editor {
             })
             .child(body)
             .into_any_element()
-    }
-
-    fn paints_section(&mut self, title: &'static str, key: &'static str, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let paints = if key == "fills" { &node.props.fills } else { &node.props.strokes };
-        let id = node.id;
-        let default = if key == "fills" { "#D9D9D9" } else { "#000000" };
-        let add = icon_button(format!("add-{key}"), "+").on_click(cx.listener(move |this, _, _, cx| {
-            let paints = {
-                let e = this.engine.borrow();
-                let Some(n) = e.document().get(id) else { return };
-                let mut p = if key == "fills" { n.props.fills.clone() } else { n.props.strokes.clone() };
-                p.push(Paint::solid(default.parse().expect("valid")));
-                p
-            };
-            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), key: paints}]}), cx);
-        }));
-        let mut s = section().child(header(title).child(add));
-        for (i, paint) in paints.iter().enumerate().rev() {
-            let Paint::Solid { color, opacity, .. } = paint;
-            let hex = color.to_string().trim_start_matches('#').to_string();
-            let field = self.field(&format!("{key}:{i}"), hex, window, cx);
-            let remove = icon_button(format!("rm-{key}-{i}"), "−").on_click(cx.listener(move |this, _, _, cx| {
-                let paints = {
-                    let e = this.engine.borrow();
-                    let Some(n) = e.document().get(id) else { return };
-                    let mut p = if key == "fills" { n.props.fills.clone() } else { n.props.strokes.clone() };
-                    if i < p.len() {
-                        p.remove(i);
-                    }
-                    p
-                };
-                this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), key: paints}]}), cx);
-            }));
-            s = s.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(16.)).flex_none().rounded(px(2.)).border_1().border_color(rgb(BORDER)).bg(crate::canvas::to_rgba(*color)))
-                    .child(div().flex_1().min_w_0().child(field))
-                    .child(div().w(px(36.)).text_color(rgb(TEXT_MUTED)).child(format!("{}%", fmt(opacity * 100.0))))
-                    .child(remove),
-            );
-        }
-        if key == "strokes" && !paints.is_empty() {
-            let weight = self.field("stroke_weight", fmt(node.props.stroke_weight), window, cx);
-            let align = node.props.stroke_align;
-            let mut aligns = div().flex().gap(px(2.)).flex_1();
-            for (label, value) in [("Inside", "INSIDE"), ("Center", "CENTER"), ("Outside", "OUTSIDE")] {
-                let active = serde_json::to_value(align).ok().and_then(|v| v.as_str().map(String::from)).as_deref() == Some(value);
-                aligns = aligns.child(toggle(format!("sa-{value}"), label, active).on_click(cx.listener(move |this, _, _, cx| {
-                    this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "stroke_align": value}]}), cx);
-                })));
-            }
-            s = s.child(row2(div().w(px(70.)).child(labeled("W", weight)), aligns));
-        }
-        s
     }
 
     /// Main component / instance info and actions.
@@ -760,7 +703,8 @@ impl Editor {
                     .child(labeled("", name))
                     .child(row2(labeled("X", x), labeled("Y", y)))
                     .child(row2(labeled("W", w), labeled("H", h)))
-                    .child(row2(labeled("↻", rot), labeled("◐", op)));
+                    .child(row2(labeled("↻", rot), labeled("◐", op)))
+                    .child(self.blend_row(n, cx));
                 if n.kind.is_frame_like() || n.kind == NodeKind::Rectangle {
                     let r = self.field("corner_radius", fmt(p.corner_radius), window, cx);
                     let mut radius_row = row2(labeled("◜", r), div().flex_1());
@@ -816,6 +760,7 @@ impl Editor {
                     panel = panel.child(self.paints_section("Fill", "fills", n, window, cx));
                     panel = panel.child(self.paints_section("Stroke", "strokes", n, window, cx));
                 }
+                panel = panel.child(self.effects_section(n, window, cx));
             }
             many => {
                 let all_components = many.iter().all(|n| n.kind == NodeKind::Component);

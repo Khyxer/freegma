@@ -105,20 +105,27 @@ Hecho:
 - presencia de agentes;
 - auto layout;
 - componentes, instancias, variantes y propiedades de componente;
-- panel de assets.
+- panel de assets;
+- gradientes (lineal, radial, angular, diamante; `gradient_transform` como Figma), efectos
+  (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns.
 
 Pendiente (orden propuesto):
-1. Gradientes (lineal/radial) y efectos (sombra, desenfoque); blend modes.
-2. Imágenes: `.fgm` como zip con `assets/`, fills de imagen, import (arrastrar archivos).
-3. Herramienta pluma y vectores (redes vectoriales), booleanas, máscaras.
-4. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
-5. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
-6. Constraints, layout grids, reglas; auto layout wrap y min/max.
-7. Prototipado; multiplayer y servidor; versión web.
+1. Imágenes: `.fgm` como zip con `assets/`, fills de imagen, import (arrastrar archivos).
+2. Herramienta pluma y vectores (redes vectoriales), booleanas, máscaras.
+3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
+4. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
+5. Constraints, layout grids, reglas; auto layout wrap y min/max.
+6. Prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa unos 27 KB; se puede recortar.
+- `tools/list` del MCP pesa unos 40 KB; se puede recortar (`Paint` y `Effect` ya tienen schema
+  escrito a mano; `format: double` y las descripciones repetidas en create/update pesan).
+- Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
+  faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
+  aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
+  contexto de un hilo cuando el subárbol tiene efectos.
+- Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).

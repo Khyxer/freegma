@@ -73,6 +73,9 @@ pub struct Editor {
     page_was_empty: bool,
     /// Left panel tab and assets state.
     pub(crate) assets_tab_open: bool,
+    /// Open dropdown menu (by key), and the last one closed by clicking outside it.
+    pub(crate) open_menu: Option<String>,
+    pub(crate) menu_closed: Option<(String, Instant)>,
     pub(crate) asset_query: String,
     pub(crate) asset_thumbs: HashMap<NodeId, (std::sync::Arc<gpui::RenderImage>, u64)>,
     /// Layers panel: collapsed containers and cached flattened rows.
@@ -140,6 +143,8 @@ impl Editor {
             page_was_empty: false,
             // FG_LEFT_TAB=assets opens the assets tab at startup (handy for demos/tests).
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
+            open_menu: None,
+            menu_closed: None,
             asset_query: String::new(),
             asset_thumbs: HashMap::new(),
             collapsed: Default::default(),
@@ -1369,6 +1374,9 @@ impl Editor {
 
     /// Applies a committed panel field to every selected layer.
     fn apply_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
+        if key.starts_with("paint:") || key.starts_with("effect:") {
+            return self.apply_style_field(key, value, cx);
+        }
         let nodes: Vec<(NodeId, NodeKind, fg_model::Props)> = {
             let e = self.engine.borrow();
             e.selection().iter().filter_map(|id| e.document().get(*id)).map(|n| (n.id, n.kind, n.props.clone())).collect()
@@ -1383,9 +1391,9 @@ impl Editor {
         }
         let num = || value.trim_end_matches(['%', '°']).trim().replace(',', ".").parse::<f64>().ok();
         let mut updates = vec![];
-        for (id, kind, p) in nodes {
+        for (id, kind, _) in nodes {
             let mut u = json!({"id": id.to_string()});
-            let (prop, index) = key.split_once(':').map_or((key, None), |(k, i)| (k, i.parse::<usize>().ok()));
+            let prop = key;
             match prop {
                 "name" | "font_family" => u[prop] = value.into(),
                 "pad_h" | "pad_v" => match num() {
@@ -1426,17 +1434,6 @@ impl Editor {
                             None => return self.set_status(format!("'{value}' is not a line height")),
                         }
                     }
-                }
-                "fills" | "strokes" => {
-                    let Ok(color) = format!("#{}", value.trim_start_matches('#')).parse::<fg_model::Color>() else {
-                        return self.set_status(format!("'{value}' is not a hex color"));
-                    };
-                    let mut paints = if prop == "fills" { p.fills.clone() } else { p.strokes.clone() };
-                    let i = index.unwrap_or(0);
-                    if let Some(fg_model::Paint::Solid { color: c, .. }) = paints.get_mut(i) {
-                        *c = color;
-                    }
-                    u[prop] = serde_json::to_value(&paints).expect("serializable");
                 }
                 _ => return,
             }

@@ -31,7 +31,7 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         "fills" | "strokes" | "stroke_weight" | "stroke_align" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
         }
-        "x" | "y" | "width" | "height" | "rotation" | "opacity" | "locked" => {
+        "x" | "y" | "width" | "height" | "rotation" | "opacity" | "locked" | "effects" | "blend_mode" => {
             !matches!(kind, NodeKind::Page | NodeKind::Document)
         }
         _ => true,
@@ -136,8 +136,50 @@ fn compact(v: &Value) -> String {
         Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("SOLID") && o.len() == 2 => {
             compact(&o["color"])
         }
+        Value::Object(o) => compact_typed(o).unwrap_or_else(|| v.to_string()),
         other => other.to_string(),
     }
+}
+
+/// `GRADIENT_LINEAR(#F00@0,#00F@1)`, `DROP_SHADOW(#00000040 0,4 r=4)`, `LAYER_BLUR(r=8)`.
+fn compact_typed(o: &Map<String, Value>) -> Option<String> {
+    let ty = o.get("type")?.as_str()?;
+    let num = |k: &str| o.get(k).and_then(Value::as_f64);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(stops) = o.get("gradient_stops").and_then(Value::as_array) {
+        let s: Vec<String> = stops
+            .iter()
+            .map(|s| format!("{}@{}", s["color"].as_str().unwrap_or("?"), fmt_num(s["position"].as_f64().unwrap_or(0.0))))
+            .collect();
+        parts.push(s.join(","));
+        if let Some(t) = o.get("gradient_transform") {
+            parts.push(format!("transform={}", compact(t)));
+        }
+    } else if ty.ends_with("SHADOW") {
+        let off = o.get("offset")?;
+        parts.push(format!(
+            "{} {},{}",
+            o.get("color")?.as_str()?,
+            fmt_num(off["x"].as_f64()?),
+            fmt_num(off["y"].as_f64()?)
+        ));
+    }
+    if let Some(r) = num("radius") {
+        parts.push(format!("r={}", fmt_num(r)));
+    }
+    if let Some(sp) = num("spread") {
+        parts.push(format!("spread={}", fmt_num(sp)));
+    }
+    if ty == "SOLID" {
+        parts.push(o.get("color")?.as_str()?.to_string());
+    }
+    if let Some(op) = num("opacity") {
+        parts.push(format!("opacity={}", fmt_num(op)));
+    }
+    if o.get("visible") == Some(&Value::Bool(false)) {
+        parts.push("hidden".into());
+    }
+    Some(format!("{ty}({})", parts.join(" ")))
 }
 
 /// Compact outline: `TYPE id "name" x,y w×h key=value...`, children indented.

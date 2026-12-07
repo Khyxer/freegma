@@ -10,3 +10,6 @@ vello_cpu.workspace = true
 kurbo.workspace = true
 anyhow.workspace = true
 parley = "0.14"
+
+[dev-dependencies]
+serde_json.workspace = true

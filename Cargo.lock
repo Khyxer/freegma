@@ -1663,6 +1663,7 @@ dependencies = [
  "fg-model",
  "kurbo",
  "parley",
+ "serde_json",
  "vello_cpu",
 ]
 

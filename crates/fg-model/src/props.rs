@@ -98,10 +98,14 @@ props! {
     rotation: f64 = 0.0,
     /// Layer opacity, 0..1. Applies to the layer and all its children.
     opacity: f64 = 1.0,
+    /// How the layer blends with what's behind it. PASS_THROUGH (groups/frames) lets children blend individually; for other layers it equals NORMAL.
+    blend_mode: BlendMode = BlendMode::PassThrough,
     /// Fill paints, bottom to top. A color string like "#FF0000" is accepted as a solid paint.
     fills: Vec<Paint> = Vec::new(),
     /// Stroke paints, bottom to top.
     strokes: Vec<Paint> = Vec::new(),
+    /// Shadows and blurs, e.g. [{"type":"DROP_SHADOW","color":"#00000040","offset":{"x":0,"y":4},"radius":8}].
+    effects: Vec<Effect> = Vec::new(),
     /// Stroke thickness in pixels.
     stroke_weight: f64 = 1.0,
     /// Where the stroke sits relative to the outline.
@@ -216,8 +220,8 @@ pub enum LayoutPositioning {
     Absolute,
 }
 
-/// How a shape is painted.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+/// How a shape is painted. The JSON schema is written by hand (below) to keep it compact.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Paint {
     Solid {
@@ -228,8 +232,52 @@ pub enum Paint {
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         visible: bool,
     },
+    /// Linear gradient: along the gradient-space x axis, from (0, 0.5) to (1, 0.5).
+    GradientLinear(Gradient),
+    /// Radial gradient: centered at (0.5, 0.5) in gradient space, radius 0.5.
+    GradientRadial(Gradient),
+    /// Angular (conic) gradient around (0.5, 0.5) in gradient space, clockwise from the +x axis.
+    GradientAngular(Gradient),
+    /// Diamond gradient around (0.5, 0.5) in gradient space, reaching 1 at the box edges.
+    GradientDiamond(Gradient),
 }
 
+/// 2x3 affine matrix `[[a, c, e], [b, d, f]]` (Figma's `Transform`).
+pub type Transform = [[f64; 3]; 2];
+
+pub const IDENTITY: Transform = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+/// Gradient paint data, following Figma's plugin API.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    /// Color stops, positions 0..1 along the gradient.
+    pub gradient_stops: Vec<ColorStop>,
+    /// Maps the layer's normalized box (0..1 on both axes) to gradient space. Identity: left to right.
+    /// Top to bottom: [[0,1,0],[-1,0,1]]. Bottom to top: [[0,-1,1],[1,0,0]]. Right to left: [[-1,0,1],[0,-1,1]].
+    #[serde(default = "identity", skip_serializing_if = "is_identity")]
+    pub gradient_transform: Transform,
+    /// Paint opacity, 0..1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f64,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ColorStop {
+    /// Position along the gradient, 0..1.
+    pub position: f64,
+    pub color: Color,
+}
+
+fn identity() -> Transform {
+    IDENTITY
+}
+fn is_identity(t: &Transform) -> bool {
+    *t == IDENTITY
+}
 fn one() -> f64 {
     1.0
 }
@@ -242,6 +290,9 @@ fn yes() -> bool {
 fn is_true(v: &bool) -> bool {
     *v
 }
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
 
 impl Paint {
     pub fn solid(color: Color) -> Self {
@@ -251,7 +302,139 @@ impl Paint {
     pub fn is_visible(&self) -> bool {
         match self {
             Paint::Solid { visible, .. } => *visible,
+            Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => g.visible,
         }
+    }
+
+    pub fn gradient(&self) -> Option<&Gradient> {
+        match self {
+            Paint::Solid { .. } => None,
+            Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => Some(g),
+        }
+    }
+
+    pub fn gradient_mut(&mut self) -> Option<&mut Gradient> {
+        match self {
+            Paint::Solid { .. } => None,
+            Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => Some(g),
+        }
+    }
+
+    /// Figma's paint type name ("SOLID", "GRADIENT_LINEAR", ...).
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Paint::Solid { .. } => "SOLID",
+            Paint::GradientLinear(_) => "GRADIENT_LINEAR",
+            Paint::GradientRadial(_) => "GRADIENT_RADIAL",
+            Paint::GradientAngular(_) => "GRADIENT_ANGULAR",
+            Paint::GradientDiamond(_) => "GRADIENT_DIAMOND",
+        }
+    }
+
+    pub fn opacity(&self) -> f64 {
+        match self {
+            Paint::Solid { opacity, .. } => *opacity,
+            _ => self.gradient().map_or(1.0, |g| g.opacity),
+        }
+    }
+
+    pub fn set_opacity(&mut self, v: f64) {
+        match self {
+            Paint::Solid { opacity, .. } => *opacity = v,
+            _ => {
+                if let Some(g) = self.gradient_mut() {
+                    g.opacity = v;
+                }
+            }
+        }
+    }
+
+    pub fn set_visible(&mut self, v: bool) {
+        match self {
+            Paint::Solid { visible, .. } => *visible = v,
+            _ => {
+                if let Some(g) = self.gradient_mut() {
+                    g.visible = v;
+                }
+            }
+        }
+    }
+
+    /// A representative color: the solid color or the first gradient stop.
+    pub fn primary_color(&self) -> Color {
+        match self {
+            Paint::Solid { color, .. } => *color,
+            _ => self.gradient().and_then(|g| g.gradient_stops.first()).map_or(Color::BLACK, |s| s.color),
+        }
+    }
+
+    /// Converts to another paint type (by Figma name), keeping colors and opacity.
+    pub fn convert(&self, type_name: &str) -> Option<Paint> {
+        let (opacity, visible) = (self.opacity(), self.is_visible());
+        let gradient = || match self.gradient() {
+            Some(g) => g.clone(),
+            None => {
+                let c = self.primary_color();
+                Gradient {
+                    gradient_stops: vec![ColorStop { position: 0.0, color: c }, ColorStop { position: 1.0, color: c.with_alpha(0.0) }],
+                    gradient_transform: IDENTITY,
+                    opacity,
+                    visible,
+                }
+            }
+        };
+        Some(match type_name {
+            "SOLID" => Paint::Solid { color: self.primary_color(), opacity, visible },
+            "GRADIENT_LINEAR" => Paint::GradientLinear(gradient()),
+            "GRADIENT_RADIAL" => Paint::GradientRadial(gradient()),
+            "GRADIENT_ANGULAR" => Paint::GradientAngular(gradient()),
+            "GRADIENT_DIAMOND" => Paint::GradientDiamond(gradient()),
+            _ => return None,
+        })
+    }
+}
+
+impl JsonSchema for Paint {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Paint".into()
+    }
+
+    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let color = g.subschema_for::<Color>();
+        let stop = g.subschema_for::<ColorStop>();
+        schemars::json_schema!({
+            "description": "A paint: a hex color string (solid), or an object.",
+            "anyOf": [
+                color,
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"const": "SOLID"},
+                        "color": color,
+                        "opacity": {"type": "number", "description": "0..1, multiplied with the color's alpha. Default 1."},
+                        "visible": {"type": "boolean"}
+                    },
+                    "required": ["type", "color"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "description": "Gradient. In gradient space, LINEAR goes from (0,0.5) to (1,0.5); RADIAL, ANGULAR (clockwise from +x) and DIAMOND are centered at (0.5,0.5) and reach the last stop at distance 0.5.",
+                    "properties": {
+                        "type": {"enum": ["GRADIENT_LINEAR", "GRADIENT_RADIAL", "GRADIENT_ANGULAR", "GRADIENT_DIAMOND"]},
+                        "gradient_stops": {"type": "array", "items": stop},
+                        "gradient_transform": {
+                            "type": "array",
+                            "description": "2x3 matrix [[a,c,e],[b,d,f]] mapping the layer's box (0..1 on both axes) to gradient space. Default identity [[1,0,0],[0,1,0]] (left to right). Top to bottom: [[0,1,0],[-1,0,1]]. Right to left: [[-1,0,1],[0,-1,1]]. Bottom to top: [[0,-1,1],[1,0,0]]."
+                        },
+                        "opacity": {"type": "number", "description": "0..1. Default 1."},
+                        "visible": {"type": "boolean"}
+                    },
+                    "required": ["type", "gradient_stops"],
+                    "additionalProperties": false
+                }
+            ]
+        })
     }
 }
 
@@ -268,20 +451,272 @@ impl<'de> Deserialize<'de> for Paint {
                 #[serde(default = "yes")]
                 visible: bool,
             },
+            GradientLinear(Gradient),
+            GradientRadial(Gradient),
+            GradientAngular(Gradient),
+            GradientDiamond(Gradient),
         }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Repr {
-            Hex(Color),
-            Tagged(Tagged),
+        let v = serde_json::Value::deserialize(d)?;
+        if let serde_json::Value::String(s) = &v {
+            return s.parse().map(Paint::solid).map_err(serde::de::Error::custom);
         }
-        match Repr::deserialize(d).map_err(|_| {
-            serde::de::Error::custom(
-                "invalid paint: use a color string like \"#FF0000\" or {\"type\":\"SOLID\",\"color\":\"#FF0000\"}",
-            )
-        })? {
-            Repr::Hex(color) => Ok(Paint::solid(color)),
-            Repr::Tagged(Tagged::Solid { color, opacity, visible }) => Ok(Paint::Solid { color, opacity, visible }),
+        let hint = "use a color string like \"#FF0000\" or an object like {\"type\":\"SOLID\",\"color\":\"#FF0000\"} or \
+             {\"type\":\"GRADIENT_LINEAR\",\"gradient_stops\":[{\"position\":0,\"color\":\"#FF0000\"},{\"position\":1,\"color\":\"#0000FF\"}]}";
+        let t = Tagged::deserialize(v).map_err(|e| serde::de::Error::custom(format!("invalid paint ({e}): {hint}")))?;
+        Ok(match t {
+            Tagged::Solid { color, opacity, visible } => Paint::Solid { color, opacity, visible },
+            Tagged::GradientLinear(g) => Paint::GradientLinear(g),
+            Tagged::GradientRadial(g) => Paint::GradientRadial(g),
+            Tagged::GradientAngular(g) => Paint::GradientAngular(g),
+            Tagged::GradientDiamond(g) => Paint::GradientDiamond(g),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Vector {
+    pub x: f64,
+    pub y: f64,
+}
+
+fn shadow_color() -> Color {
+    Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 }
+}
+fn shadow_offset() -> Vector {
+    Vector { x: 0.0, y: 4.0 }
+}
+fn four() -> f64 {
+    4.0
+}
+
+/// A visual effect (Figma's `Effect`). Shadow offsets are in page space (they don't rotate with the layer).
+/// The JSON schema is written by hand (below) to keep it compact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum Effect {
+    /// Shadow cast behind the layer, shaped by its content.
+    DropShadow {
+        /// Shadow color; its alpha is the shadow strength. Default "#00000040".
+        #[serde(default = "shadow_color")]
+        color: Color,
+        /// Default {"x":0,"y":4}.
+        #[serde(default = "shadow_offset")]
+        offset: Vector,
+        /// Blur radius in pixels (like CSS box-shadow blur). Default 4.
+        #[serde(default = "four")]
+        radius: f64,
+        /// Grows (or shrinks, if negative) the shadow shape. Shapes only (not text or groups).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        spread: f64,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        visible: bool,
+    },
+    /// Shadow inside the layer's shape, above its fills. Shapes and frames only.
+    InnerShadow {
+        #[serde(default = "shadow_color")]
+        color: Color,
+        #[serde(default = "shadow_offset")]
+        offset: Vector,
+        #[serde(default = "four")]
+        radius: f64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        spread: f64,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        visible: bool,
+    },
+    /// Blurs the layer itself (and its children).
+    LayerBlur {
+        #[serde(default = "four")]
+        radius: f64,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        visible: bool,
+    },
+    /// Blurs what's behind the layer, inside its shape (frosted glass). Stored and exported, not rendered yet.
+    BackgroundBlur {
+        #[serde(default = "four")]
+        radius: f64,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        visible: bool,
+    },
+}
+
+impl JsonSchema for Effect {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Effect".into()
+    }
+
+    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let color = g.subschema_for::<Color>();
+        let vector = g.subschema_for::<Vector>();
+        schemars::json_schema!({
+            "type": "object",
+            "description": "DROP_SHADOW: behind the layer, shaped by its content. INNER_SHADOW: inside the shape, above fills. LAYER_BLUR: blurs the layer. BACKGROUND_BLUR: blurs what's behind (stored, not rendered yet). Shadow defaults: color \"#00000040\", offset {\"x\":0,\"y\":4}; offsets are in page space.",
+            "properties": {
+                "type": {"enum": ["DROP_SHADOW", "INNER_SHADOW", "LAYER_BLUR", "BACKGROUND_BLUR"]},
+                "radius": {"type": "number", "description": "Blur radius in px (CSS blur convention). Default 4."},
+                "color": color,
+                "offset": vector,
+                "spread": {"type": "number", "description": "Shadows only: grows/shrinks the shadow shape (not for text or groups). Default 0."},
+                "visible": {"type": "boolean"}
+            },
+            "required": ["type"],
+            "additionalProperties": false
+        })
+    }
+}
+
+impl Effect {
+    pub fn is_visible(&self) -> bool {
+        match self {
+            Effect::DropShadow { visible, .. }
+            | Effect::InnerShadow { visible, .. }
+            | Effect::LayerBlur { visible, .. }
+            | Effect::BackgroundBlur { visible, .. } => *visible,
+        }
+    }
+
+    pub fn set_visible(&mut self, v: bool) {
+        match self {
+            Effect::DropShadow { visible, .. }
+            | Effect::InnerShadow { visible, .. }
+            | Effect::LayerBlur { visible, .. }
+            | Effect::BackgroundBlur { visible, .. } => *visible = v,
+        }
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Effect::DropShadow { .. } => "DROP_SHADOW",
+            Effect::InnerShadow { .. } => "INNER_SHADOW",
+            Effect::LayerBlur { .. } => "LAYER_BLUR",
+            Effect::BackgroundBlur { .. } => "BACKGROUND_BLUR",
+        }
+    }
+
+    pub fn radius(&self) -> f64 {
+        match self {
+            Effect::DropShadow { radius, .. }
+            | Effect::InnerShadow { radius, .. }
+            | Effect::LayerBlur { radius, .. }
+            | Effect::BackgroundBlur { radius, .. } => *radius,
+        }
+    }
+
+    /// The default effect of a type (by Figma name).
+    pub fn default_of(type_name: &str) -> Option<Effect> {
+        let (color, offset, radius) = (shadow_color(), shadow_offset(), 4.0);
+        Some(match type_name {
+            "DROP_SHADOW" => Effect::DropShadow { color, offset, radius, spread: 0.0, visible: true },
+            "INNER_SHADOW" => Effect::InnerShadow { color, offset, radius, spread: 0.0, visible: true },
+            "LAYER_BLUR" => Effect::LayerBlur { radius, visible: true },
+            "BACKGROUND_BLUR" => Effect::BackgroundBlur { radius, visible: true },
+            _ => return None,
+        })
+    }
+
+    /// Converts to another effect type (by Figma name), keeping shared fields.
+    pub fn convert(&self, type_name: &str) -> Option<Effect> {
+        let mut out = Effect::default_of(type_name)?;
+        let visible = self.is_visible();
+        match (self, &mut out) {
+            (
+                Effect::DropShadow { color, offset, radius, spread, .. } | Effect::InnerShadow { color, offset, radius, spread, .. },
+                Effect::DropShadow { color: c, offset: o, radius: r, spread: s, .. } | Effect::InnerShadow { color: c, offset: o, radius: r, spread: s, .. },
+            ) => {
+                (*c, *o, *r, *s) = (*color, *offset, *radius, *spread);
+            }
+            (_, Effect::DropShadow { radius: r, .. } | Effect::InnerShadow { radius: r, .. } | Effect::LayerBlur { radius: r, .. } | Effect::BackgroundBlur { radius: r, .. }) => {
+                *r = self.radius();
+            }
+        }
+        out.set_visible(visible);
+        Some(out)
+    }
+
+    /// How far outside the layer's box this effect can paint, in page units.
+    pub fn outset(&self) -> f64 {
+        match self {
+            Effect::DropShadow { offset, radius, spread, visible: true, .. } => {
+                offset.x.abs().max(offset.y.abs()) + radius * 1.5 + spread.max(0.0)
+            }
+            Effect::LayerBlur { radius, visible: true } => radius * 1.5,
+            _ => 0.0,
+        }
+    }
+}
+
+/// Figma's blend modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BlendMode {
+    PassThrough,
+    Normal,
+    Darken,
+    Multiply,
+    /// Approximated with MULTIPLY when rendering.
+    LinearBurn,
+    ColorBurn,
+    Lighten,
+    Screen,
+    LinearDodge,
+    ColorDodge,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    pub const ALL: [BlendMode; 19] = [
+        BlendMode::PassThrough,
+        BlendMode::Normal,
+        BlendMode::Darken,
+        BlendMode::Multiply,
+        BlendMode::LinearBurn,
+        BlendMode::ColorBurn,
+        BlendMode::Lighten,
+        BlendMode::Screen,
+        BlendMode::LinearDodge,
+        BlendMode::ColorDodge,
+        BlendMode::Overlay,
+        BlendMode::SoftLight,
+        BlendMode::HardLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+    ];
+
+    /// Name for the UI ("Pass through", "Multiply", ...).
+    pub fn label(self) -> &'static str {
+        match self {
+            BlendMode::PassThrough => "Pass through",
+            BlendMode::Normal => "Normal",
+            BlendMode::Darken => "Darken",
+            BlendMode::Multiply => "Multiply",
+            BlendMode::LinearBurn => "Linear burn",
+            BlendMode::ColorBurn => "Color burn",
+            BlendMode::Lighten => "Lighten",
+            BlendMode::Screen => "Screen",
+            BlendMode::LinearDodge => "Linear dodge",
+            BlendMode::ColorDodge => "Color dodge",
+            BlendMode::Overlay => "Overlay",
+            BlendMode::SoftLight => "Soft light",
+            BlendMode::HardLight => "Hard light",
+            BlendMode::Difference => "Difference",
+            BlendMode::Exclusion => "Exclusion",
+            BlendMode::Hue => "Hue",
+            BlendMode::Saturation => "Saturation",
+            BlendMode::Color => "Color",
+            BlendMode::Luminosity => "Luminosity",
         }
     }
 }
@@ -333,6 +768,22 @@ mod tests {
         let fills: Vec<Paint> = serde_json::from_str(r##"["#ff0000", {"type":"SOLID","color":"#00ff00","opacity":0.5}]"##).unwrap();
         assert_eq!(fills[0], Paint::solid("#FF0000".parse().unwrap()));
         assert!(matches!(fills[1], Paint::Solid { opacity, .. } if opacity == 0.5));
+    }
+
+    #[test]
+    fn gradients_and_effects_roundtrip() {
+        let json = r##"[{"type":"GRADIENT_LINEAR","gradient_stops":[{"position":0,"color":"#FF0000"},{"position":1,"color":"#0000FF"}]},
+            {"type":"GRADIENT_RADIAL","gradient_stops":[],"gradient_transform":[[0,1,0],[-1,0,1]],"opacity":0.5}]"##;
+        let fills: Vec<Paint> = serde_json::from_str(json).unwrap();
+        assert!(matches!(&fills[0], Paint::GradientLinear(g) if g.gradient_transform == IDENTITY && g.gradient_stops.len() == 2));
+        let back: Vec<Paint> = serde_json::from_value(serde_json::to_value(&fills).unwrap()).unwrap();
+        assert_eq!(back, fills);
+        assert!(serde_json::from_str::<Paint>(r#"{"type":"GRADIENT_LINEAR","gradient_stops":[],"stops":[]}"#).is_err());
+
+        let effects: Vec<Effect> = serde_json::from_str(r##"[{"type":"DROP_SHADOW"},{"type":"LAYER_BLUR","radius":10}]"##).unwrap();
+        assert_eq!(effects[0], Effect::default_of("DROP_SHADOW").unwrap());
+        assert_eq!(serde_json::to_string(&effects[0]).unwrap(), r##"{"type":"DROP_SHADOW","color":"#00000040","offset":{"x":0.0,"y":4.0},"radius":4.0}"##);
+        assert!(serde_json::from_str::<Effect>(r#"{"type":"DROP_SHADOW","blur":3}"#).is_err());
     }
 
     #[test]

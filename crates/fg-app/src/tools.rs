@@ -65,6 +65,10 @@ const ICON_ELLIPSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const ICON_TEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 7V5h13v2M12 5v14M9 19h6" stroke="black" stroke-width="1.6" fill="none"/></svg>"#;
 const ICON_HAND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 12.5V7a1.4 1.4 0 0 1 2.8 0v4.5M11.3 11V5.4a1.4 1.4 0 0 1 2.8 0V11M14.1 11V7a1.4 1.4 0 0 1 2.8 0v6.8a6 6 0 0 1-6 6h-.6a5.6 5.6 0 0 1-4.4-2.1l-2.4-3a1.4 1.4 0 0 1 2.1-1.9l1.9 1.8v-2.1" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
+pub const ICON_EYE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.8 12s3.4-6 9.2-6 9.2 6 9.2 6-3.4 6-9.2 6-9.2-6-9.2-6z" stroke="black" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" stroke="black" stroke-width="1.5" fill="none"/></svg>"#;
+pub const ICON_EYE_OFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 14.5c1.9 1.9 4.6 3.5 8 3.5 5.8 0 9.2-6 9.2-6s-.9-1.6-2.6-3.2M14.6 6.5A9.6 9.6 0 0 0 12 6C6.2 6 2.8 12 2.8 12M4.5 19.5l15-15" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>"#;
+pub const ICON_ROTATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18.5 12a6.5 6.5 0 1 1-2-4.7M17 3.8v3.9h-3.9" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
 /// Selection handles, by position on the node's local box (fractions).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {

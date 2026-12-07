@@ -13,7 +13,7 @@ pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use ops::Op;
 pub use props::{
-    ComponentProperty, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, TextAlign,
+    BlendMode, ColorStop, IDENTITY, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, TextAlign,
     TextAutoResize,
 };
 

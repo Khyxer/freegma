@@ -71,6 +71,32 @@ pub fn page_content_bounds(doc: &Document, page: fg_model::NodeId) -> Option<kur
     doc.get(page)?.children.iter().filter_map(|c| doc.page_bounds(*c)).reduce(|a, b| a.union(b))
 }
 
+/// Page-space area a node paints for export: its box plus outer strokes and
+/// shadows/blurs (like Figma's export bounds).
+pub fn render_bounds(doc: &Document, id: fg_model::NodeId) -> Option<kurbo::Rect> {
+    let n = doc.get(id)?;
+    let b = doc.page_bounds(id)?;
+    let p = &n.props;
+    let stroke = match (p.strokes.iter().any(|s| s.is_visible()), p.stroke_align) {
+        (false, _) | (true, fg_model::StrokeAlign::Inside) => 0.0,
+        (true, fg_model::StrokeAlign::Center) => p.stroke_weight / 2.0,
+        (true, fg_model::StrokeAlign::Outside) => p.stroke_weight,
+    };
+    let mut out = b.inflate(stroke, stroke);
+    for e in &p.effects {
+        match e {
+            fg_model::Effect::DropShadow { offset, radius, spread, visible: true, .. } => {
+                let grow = radius + spread;
+                let shadow = b.inflate(grow, grow) + kurbo::Vec2::new(offset.x, offset.y);
+                out = out.union(shadow);
+            }
+            fg_model::Effect::LayerBlur { radius, visible: true } => out = out.union(b.inflate(*radius, *radius)),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 /// Page-space area a node paints (its box plus stroke and anti-aliasing
 /// margins). Used to work out which canvas tiles an edit invalidates.
 pub fn visual_bounds(doc: &Document, id: fg_model::NodeId) -> Option<kurbo::Rect> {
@@ -88,6 +114,7 @@ pub fn visual_bounds(doc: &Document, id: fg_model::NodeId) -> Option<kurbo::Rect
     };
     // Glyphs can overhang the text box (italics, fixed-size boxes).
     let text = if n.kind == fg_model::NodeKind::Text { p.font_size * 0.5 } else { 0.0 };
-    let pad = stroke + text + 2.0;
+    let effects = p.effects.iter().map(fg_model::Effect::outset).fold(0.0, f64::max);
+    let pad = stroke.max(effects) + text + 2.0;
     Some(b.inflate(pad, pad))
 }

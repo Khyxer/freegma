@@ -49,6 +49,8 @@ Model
 - Ids look like "1:23". Children order is bottom to top (last child is drawn on top).
 - x/y are relative to the parent, in pixels; y grows downward. rotation is in degrees, clockwise.
 - Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
+- Gradients: {"type":"GRADIENT_LINEAR","gradient_stops":[{"position":0,"color":"#FF3366"},{"position":1,"color":"#3366FF"}]} goes left to right; also GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND. "gradient_transform" changes the direction, e.g. top to bottom: [[0,1,0],[-1,0,1]].
+- "effects": DROP_SHADOW / INNER_SHADOW ({"color":"#00000040","offset":{"x":0,"y":4},"radius":8,"spread":0}), LAYER_BLUR ({"radius":4}). "blend_mode" uses Figma's names (MULTIPLY, SCREEN, OVERLAY…).
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 
 Auto layout (prefer it for UI: no coordinates to compute, content reflows)

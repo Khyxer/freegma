@@ -311,7 +311,7 @@ pub fn paint_document(
             break;
         }
         if cache.tiles.get(key).is_some_and(|t| t.stale) {
-            let r = cache.renderer.get_or_insert_with(|| CpuRenderer::new(TILE as u16, TILE as u16, fg_render::default_threads()));
+            let r = cache.renderer.get_or_insert_with(|| CpuRenderer::new(TILE as u16, TILE as u16, 0));
             let image = rasterize(r, doc, page, background, *key);
             cache.insert(*key, image, window);
         }

@@ -2,14 +2,19 @@
 //! desktop canvas tiles, headless export (agents, CLI) and the web build.
 
 use crate::{Camera, FrameStats};
-use fg_model::{Color, Document, NodeId, NodeKind, Paint, StrokeAlign};
-use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Ellipse, Rect, RoundedRect, Shape as _, Stroke};
-use vello_cpu::peniko::Fill;
+use fg_model::{Color, Document, Effect, NodeId, NodeKind, Paint, Props, StrokeAlign};
+use vello_cpu::color::{AlphaColor, DynamicColor, Srgb};
+use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
+use vello_cpu::kurbo::{Affine, BezPath, Ellipse, Point, Rect, RoundedRect, Shape as _, Stroke, Vec2};
+use vello_cpu::peniko::{self, BlendMode, Compose, Fill, Mix};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings, Resources};
 
 pub struct CpuRenderer {
     ctx: RenderContext,
+    /// Single-threaded context for scenes with filters (shadows, blurs), which
+    /// Vello CPU can't render multi-threaded. Created on demand.
+    filter_ctx: Option<RenderContext>,
+    threads: u16,
     resources: Resources,
     pixmap: Pixmap,
 }
@@ -18,20 +23,73 @@ fn to_color(c: Color, opacity: f32) -> AlphaColor<Srgb> {
     AlphaColor::new([c.r, c.g, c.b, c.a * opacity])
 }
 
-fn paint_color(p: &Paint) -> Option<AlphaColor<Srgb>> {
-    match p {
-        Paint::Solid { color, opacity, visible } => visible.then(|| to_color(*color, *opacity as f32)),
+/// Figma's `[[a, c, e], [b, d, f]]` as a kurbo affine.
+fn figma_affine(t: &fg_model::Transform) -> Affine {
+    Affine::new([t[0][0], t[1][0], t[0][1], t[1][1], t[0][2], t[1][2]])
+}
+
+/// Blur standard deviation for a Figma blur radius (CSS convention: radius = 2σ).
+fn sigma(radius: f64) -> f32 {
+    (radius.max(0.0) / 2.0) as f32
+}
+
+/// Uniform scale of a transform (page units to pixels).
+fn scale_of(t: Affine) -> f64 {
+    t.determinant().abs().sqrt()
+}
+
+fn blend_mode(mode: fg_model::BlendMode) -> Option<BlendMode> {
+    use fg_model::BlendMode as B;
+    let mix = match mode {
+        B::PassThrough | B::Normal => return None,
+        B::LinearDodge => return Some(BlendMode::new(Mix::Normal, Compose::Plus)),
+        B::Darken => Mix::Darken,
+        B::Multiply | B::LinearBurn => Mix::Multiply,
+        B::ColorBurn => Mix::ColorBurn,
+        B::Lighten => Mix::Lighten,
+        B::Screen => Mix::Screen,
+        B::ColorDodge => Mix::ColorDodge,
+        B::Overlay => Mix::Overlay,
+        B::SoftLight => Mix::SoftLight,
+        B::HardLight => Mix::HardLight,
+        B::Difference => Mix::Difference,
+        B::Exclusion => Mix::Exclusion,
+        B::Hue => Mix::Hue,
+        B::Saturation => Mix::Saturation,
+        B::Color => Mix::Color,
+        B::Luminosity => Mix::Luminosity,
+    };
+    Some(BlendMode::new(mix, Compose::SrcOver))
+}
+
+/// Outline of a node in its local space, grown by `spread` (negative shrinks).
+fn node_path(kind: NodeKind, w: f64, h: f64, radius: f64, spread: f64) -> BezPath {
+    let rect = Rect::new(-spread, -spread, w + spread, h + spread);
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return BezPath::new();
+    }
+    match kind {
+        NodeKind::Ellipse => Ellipse::from_rect(rect).to_path(0.1),
+        _ if radius > 0.0 => {
+            let r = (radius + spread).max(0.0).min(rect.width().min(rect.height()) / 2.0);
+            RoundedRect::from_rect(rect, r).to_path(0.1)
+        }
+        _ => rect.to_path(0.1),
     }
 }
 
-/// Outline of a node in its local space.
-fn node_path(kind: NodeKind, w: f64, h: f64, radius: f64) -> BezPath {
-    let rect = Rect::new(0.0, 0.0, w, h);
-    match kind {
-        NodeKind::Ellipse => Ellipse::from_rect(rect).to_path(0.1),
-        _ if radius > 0.0 => RoundedRect::from_rect(rect, radius.min(w.min(h) / 2.0)).to_path(0.1),
-        _ => rect.to_path(0.1),
-    }
+/// Whether drawing `id` needs filter layers.
+pub fn subtree_has_filters(doc: &Document, id: NodeId) -> bool {
+    let Some(n) = doc.get(id) else { return false };
+    n.props.visible
+        && (n.props.effects.iter().any(|e| e.is_visible() && !matches!(e, Effect::BackgroundBlur { .. }))
+            || n.children.iter().any(|&c| subtree_has_filters(doc, c)))
+}
+
+/// Geometry a paint is applied to.
+enum Shape<'a> {
+    Fill(&'a BezPath),
+    Stroke(&'a BezPath),
 }
 
 impl CpuRenderer {
@@ -40,6 +98,8 @@ impl CpuRenderer {
         let settings = RenderSettings { num_threads: threads, ..RenderSettings::default() };
         Self {
             ctx: RenderContext::new_with(width.max(1), height.max(1), settings),
+            filter_ctx: None,
+            threads,
             resources: Resources::new(),
             pixmap: Pixmap::new(width.max(1), height.max(1)),
         }
@@ -53,6 +113,7 @@ impl CpuRenderer {
         let (width, height) = (width.max(1), height.max(1));
         if self.size() != (width, height) {
             self.ctx.reset_and_resize(width, height);
+            self.filter_ctx = None;
             self.pixmap = Pixmap::new(width, height);
         }
     }
@@ -67,6 +128,13 @@ impl CpuRenderer {
         background: Option<Color>,
     ) -> FrameStats {
         let (w, h) = self.size();
+        // Filters panic in multi-threaded contexts: swap in a single-threaded one.
+        let use_filter_ctx = self.threads > 0 && subtree_has_filters(doc, root);
+        if use_filter_ctx {
+            let single = RenderSettings { num_threads: 0, ..RenderSettings::default() };
+            let ctx = self.filter_ctx.take().unwrap_or_else(|| RenderContext::new_with(w, h, single));
+            self.filter_ctx = Some(std::mem::replace(&mut self.ctx, ctx));
+        }
         self.ctx.reset();
         let mut stats = FrameStats::default();
         if let Some(bg) = background {
@@ -84,6 +152,10 @@ impl CpuRenderer {
         self.draw_node(doc, root, view * parent_t, viewport, &mut stats);
         self.ctx.flush();
         self.ctx.render(&mut self.pixmap, &mut self.resources);
+        if use_filter_ctx {
+            let threaded = self.filter_ctx.take().expect("swapped above");
+            self.filter_ctx = Some(std::mem::replace(&mut self.ctx, threaded));
+        }
         stats
     }
 
@@ -103,7 +175,9 @@ impl CpuRenderer {
         let t = parent_t * n.local_transform();
         let (w, h) = (p.width, p.height);
         let stroke_pad = if p.strokes.is_empty() { 0.0 } else { p.stroke_weight };
-        let bbox = t.transform_rect_bbox(Rect::new(-stroke_pad, -stroke_pad, w + stroke_pad, h + stroke_pad));
+        let effect_pad = p.effects.iter().map(Effect::outset).fold(0.0, f64::max);
+        let local_box = Rect::new(-stroke_pad, -stroke_pad, w + stroke_pad, h + stroke_pad);
+        let bbox = t.transform_rect_bbox(local_box).inflate(effect_pad * scale_of(t), effect_pad * scale_of(t));
         let self_visible = bbox.intersect(viewport).area() > 0.0 || (bbox.width() == 0.0 || bbox.height() == 0.0) && viewport.contains(bbox.origin());
         let clips = n.kind.is_frame_like() && p.clips_content;
         if !self_visible && (clips || n.children.is_empty()) {
@@ -112,20 +186,75 @@ impl CpuRenderer {
         }
         stats.drawn += 1;
 
-        let layered = p.opacity < 1.0;
+        let blend = blend_mode(p.blend_mode);
+        let layered = p.opacity < 1.0 || blend.is_some();
         if layered {
             self.ctx.set_transform(Affine::IDENTITY);
-            self.ctx.push_opacity_layer(p.opacity.clamp(0.0, 1.0) as f32);
+            self.ctx.push_layer(None, blend, Some(p.opacity.clamp(0.0, 1.0) as f32), None, None);
         }
 
+        let s = scale_of(t);
         let has_shape = !matches!(n.kind, NodeKind::Group | NodeKind::Text);
-        let path = node_path(n.kind, w, h, p.corner_radius);
-        if has_shape && self_visible {
-            self.ctx.set_transform(t);
-            for paint in &p.fills {
-                if let Some(c) = paint_color(paint) {
-                    self.ctx.set_paint(c);
+        for e in &p.effects {
+            if let Effect::DropShadow { color, offset, radius, spread, visible: true } = e {
+                let (dx, dy) = (offset.x, offset.y);
+                if *spread != 0.0 && has_shape {
+                    // Shape-based shadow: the grown outline, offset and blurred.
+                    let path = node_path(n.kind, w, h, p.corner_radius, *spread);
+                    self.ctx.set_transform(Affine::scale(s));
+                    self.ctx.push_filter_layer(blur_filter(*radius));
+                    self.ctx.set_transform(Affine::translate((dx * s, dy * s)) * t);
+                    self.ctx.set_paint(to_color(*color, 1.0));
                     self.ctx.fill_path(&path);
+                    self.ctx.pop_layer();
+                } else {
+                    // Content-based shadow: the layer's alpha, offset and blurred.
+                    self.ctx.set_transform(Affine::scale(s));
+                    self.ctx.push_filter_layer(Filter::from_primitive(FilterPrimitive::DropShadowOnly {
+                        dx: dx as f32,
+                        dy: dy as f32,
+                        std_deviation: sigma(*radius),
+                        color: to_color(*color, 1.0),
+                        edge_mode: EdgeMode::None,
+                    }));
+                    self.draw_content(doc, n, t, self_visible, clips, viewport, &mut FrameStats::default());
+                    self.ctx.pop_layer();
+                }
+            }
+        }
+
+        let blur = p.effects.iter().find_map(|e| match e {
+            Effect::LayerBlur { radius, visible: true } if *radius > 0.0 => Some(*radius),
+            _ => None,
+        });
+        if let Some(radius) = blur {
+            self.ctx.set_transform(Affine::scale(s));
+            self.ctx.push_filter_layer(blur_filter(radius));
+        }
+        self.draw_content(doc, n, t, self_visible, clips, viewport, stats);
+        if blur.is_some() {
+            self.ctx.pop_layer();
+        }
+
+        if layered {
+            self.ctx.pop_layer();
+        }
+    }
+
+    /// Fills, inner shadows, children, text and strokes of a node.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_content(&mut self, doc: &Document, n: &fg_model::Node, t: Affine, self_visible: bool, clips: bool, viewport: Rect, stats: &mut FrameStats) {
+        let p = &n.props;
+        let (w, h) = (p.width, p.height);
+        let has_shape = !matches!(n.kind, NodeKind::Group | NodeKind::Text);
+        let path = node_path(n.kind, w, h, p.corner_radius, 0.0);
+        if has_shape && self_visible {
+            for paint in &p.fills {
+                self.draw_paint(paint, t, w, h, Shape::Fill(&path));
+            }
+            for e in &p.effects {
+                if let Effect::InnerShadow { color, offset, radius, spread, visible: true } = e {
+                    self.draw_inner_shadow(n.kind, p, t, &path, *color, (offset.x, offset.y), *radius, *spread);
                 }
             }
         }
@@ -151,32 +280,150 @@ impl CpuRenderer {
         if has_shape && self_visible && !p.strokes.is_empty() && p.stroke_weight > 0.0 {
             self.draw_strokes(&path, t, w, h, p.stroke_weight, p.stroke_align, &p.strokes);
         }
+    }
 
-        if layered {
-            self.ctx.pop_layer();
+    #[allow(clippy::too_many_arguments)]
+    fn draw_inner_shadow(&mut self, kind: NodeKind, p: &Props, t: Affine, path: &BezPath, color: Color, (dx, dy): (f64, f64), radius: f64, spread: f64) {
+        let s = scale_of(t);
+        let (w, h) = (p.width, p.height);
+        // Everything outside the (offset, shrunk) shape casts the shadow inward.
+        let m = radius * 3.0 + dx.abs() + dy.abs() + spread.abs() + 1.0;
+        let mut source = Rect::new(-m, -m, w + m, h + m).to_path(0.1);
+        source.extend(node_path(kind, w, h, p.corner_radius, -spread).iter());
+        self.ctx.set_transform(t);
+        self.ctx.push_clip_layer(path);
+        self.ctx.set_transform(Affine::scale(s));
+        self.ctx.push_filter_layer(blur_filter(radius));
+        self.ctx.set_transform(Affine::translate((dx * s, dy * s)) * t);
+        self.ctx.set_paint(to_color(color, 1.0));
+        self.ctx.set_fill_rule(Fill::EvenOdd);
+        self.ctx.fill_path(&source);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.pop_layer();
+        self.ctx.pop_layer();
+    }
+
+    /// Draws `shape` (in the node's local space, transform `t`) with `paint`.
+    fn draw_paint(&mut self, paint: &Paint, t: Affine, w: f64, h: f64, shape: Shape) {
+        if !paint.is_visible() {
+            return;
         }
+        self.ctx.set_transform(t);
+        let draw = |ctx: &mut RenderContext| match shape {
+            Shape::Fill(path) => ctx.fill_path(path),
+            Shape::Stroke(path) => ctx.stroke_path(path),
+        };
+        let g = match paint {
+            Paint::Solid { color, opacity, .. } => {
+                self.ctx.set_paint(to_color(*color, *opacity as f32));
+                draw(&mut self.ctx);
+                return;
+            }
+            _ => paint.gradient().expect("gradient paint"),
+        };
+        let mut stops: Vec<_> = g.gradient_stops.iter().filter(|s| s.position.is_finite()).copied().collect();
+        stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let opacity = g.opacity.clamp(0.0, 1.0) as f32;
+        match stops.as_slice() {
+            [] => return,
+            [only] => {
+                self.ctx.set_paint(to_color(only.color, opacity));
+                draw(&mut self.ctx);
+                return;
+            }
+            _ => {}
+        }
+        // Gradient space -> normalized box -> local space.
+        let to_local = Affine::scale_non_uniform(w, h) * figma_affine(&g.gradient_transform).inverse();
+        if !to_local.determinant().is_normal() {
+            return;
+        }
+        let peniko_stops: Vec<peniko::ColorStop> = stops
+            .iter()
+            .map(|s| (s.position.clamp(0.0, 1.0) as f32, DynamicColor::from_alpha_color(to_color(s.color, opacity))).into())
+            .collect();
+        let gradient = |g: peniko::Gradient| g.with_stops(peniko_stops.as_slice());
+        self.ctx.set_paint_transform(to_local);
+        match paint {
+            Paint::GradientLinear(_) => {
+                self.ctx.set_paint(gradient(peniko::Gradient::new_linear((0.0, 0.5), (1.0, 0.5))));
+                draw(&mut self.ctx);
+            }
+            Paint::GradientRadial(_) => {
+                self.ctx.set_paint(gradient(peniko::Gradient::new_radial((0.5, 0.5), 0.5)));
+                draw(&mut self.ctx);
+            }
+            Paint::GradientAngular(_) => {
+                self.ctx.set_paint(gradient(peniko::Gradient::new_sweep((0.5, 0.5), 0.0, std::f32::consts::TAU)));
+                draw(&mut self.ctx);
+            }
+            Paint::GradientDiamond(_) => {
+                // |dx| + |dy| is linear inside each quadrant: one linear gradient per
+                // quadrant, clipped without anti-aliasing so the seams don't show.
+                let c = Point::new(0.5, 0.5);
+                let big = 1.0e4;
+                for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+                    let corner = c + Vec2::new(sx * big, sy * big);
+                    let mut quad = BezPath::new();
+                    quad.move_to(to_local * c);
+                    quad.line_to(to_local * Point::new(corner.x, c.y));
+                    quad.line_to(to_local * corner);
+                    quad.line_to(to_local * Point::new(c.x, corner.y));
+                    quad.close_path();
+                    self.ctx.reset_paint_transform();
+                    self.ctx.set_aliasing_threshold(Some(128));
+                    self.ctx.push_clip_layer(&quad);
+                    self.ctx.set_aliasing_threshold(None);
+                    self.ctx.set_paint_transform(to_local);
+                    self.ctx.set_paint(gradient(peniko::Gradient::new_linear(c, c + Vec2::new(sx * 0.25, sy * 0.25))));
+                    draw(&mut self.ctx);
+                    self.ctx.pop_layer();
+                }
+            }
+            Paint::Solid { .. } => unreachable!(),
+        }
+        self.ctx.reset_paint_transform();
     }
 
     fn draw_text(&mut self, p: &fg_model::Props, t: Affine) {
         let layout = crate::text::layout(p);
+        for paint in p.fills.iter().filter(|p| p.is_visible()) {
+            if let Paint::Solid { color, opacity, .. } = paint {
+                self.ctx.set_paint(to_color(*color, *opacity as f32));
+                self.fill_glyphs(&layout, t);
+                continue;
+            }
+            // Gradient: paint the text box, keeping only what falls inside the glyphs.
+            self.ctx.set_transform(Affine::IDENTITY);
+            self.ctx.push_layer(None, None, None, None, None);
+            self.ctx.set_paint(AlphaColor::<Srgb>::BLACK);
+            self.fill_glyphs(&layout, t);
+            self.ctx.set_transform(Affine::IDENTITY);
+            self.ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
+            let pad = p.font_size;
+            let area = Rect::new(-pad, -pad, p.width + pad, p.height + pad).to_path(0.1);
+            self.draw_paint(paint, t, p.width, p.height, Shape::Fill(&area));
+            self.ctx.pop_layer();
+            self.ctx.pop_layer();
+        }
+    }
+
+    /// Draws the glyphs of `layout` with the current paint.
+    fn fill_glyphs(&mut self, layout: &parley::Layout<()>, t: Affine) {
         self.ctx.set_transform(t);
-        for paint in &p.fills {
-            let Some(color) = paint_color(paint) else { continue };
-            self.ctx.set_paint(color);
-            for line in layout.lines() {
-                for item in line.items() {
-                    let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
-                    let r = run.run();
-                    let glyphs = run.positioned_glyphs().map(|g| vello_cpu::Glyph { id: g.id, x: g.x, y: g.y });
-                    let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
-                    self.ctx
-                        .glyph_run(&mut self.resources, r.font())
-                        .font_size(r.font_size())
-                        .normalized_coords(&coords)
-                        .hint(false)
-                        .fill_glyphs(glyphs)
-                        .ok();
-                }
+        for line in layout.lines() {
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
+                let r = run.run();
+                let glyphs = run.positioned_glyphs().map(|g| vello_cpu::Glyph { id: g.id, x: g.x, y: g.y });
+                let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
+                self.ctx
+                    .glyph_run(&mut self.resources, r.font())
+                    .font_size(r.font_size())
+                    .normalized_coords(&coords)
+                    .hint(false)
+                    .fill_glyphs(glyphs)
+                    .ok();
             }
         }
     }
@@ -203,10 +450,7 @@ impl CpuRenderer {
         }
         self.ctx.set_stroke(Stroke::new(width));
         for paint in paints {
-            if let Some(c) = paint_color(paint) {
-                self.ctx.set_paint(c);
-                self.ctx.stroke_path(path);
-            }
+            self.draw_paint(paint, t, w, h, Shape::Stroke(path));
         }
         if align != StrokeAlign::Center {
             self.ctx.pop_layer();
@@ -232,6 +476,11 @@ pub struct Export {
 
 /// Renders a node (or a whole page) to PNG, cropped to its bounds.
 /// The output is scaled down if it would exceed `max_dimension`.
+fn blur_filter(radius: f64) -> Filter {
+    let sd = sigma(radius);
+    Filter::from_primitive(FilterPrimitive::GaussianBlur { std_deviation_x: sd, std_deviation_y: sd, edge_mode: EdgeMode::None })
+}
+
 pub fn export_png(
     doc: &Document,
     id: NodeId,
@@ -244,11 +493,11 @@ pub fn export_png(
         NodeKind::Page => node
             .children
             .iter()
-            .filter_map(|c| doc.page_bounds(*c))
+            .filter_map(|c| crate::render_bounds(doc, *c))
             .reduce(|a, b| a.union(b))
             .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0)),
         NodeKind::Document => anyhow::bail!("render a page or a node, not the document root"),
-        _ => doc.page_bounds(id).expect("layer has bounds"),
+        _ => crate::render_bounds(doc, id).expect("layer has bounds"),
     };
     let bounds = Rect::new(bounds.x0.floor(), bounds.y0.floor(), bounds.x1.ceil(), bounds.y1.ceil());
     let mut scale = scale.max(0.01);
@@ -262,4 +511,85 @@ pub fn export_png(
     let camera = Camera { zoom: scale, pan_x: -bounds.x0 * scale, pan_y: -bounds.y0 * scale };
     r.render(doc, id, &camera, background);
     Ok(Export { png: r.to_png()?, width: w, height: h })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fg_model::{Op, PropsPatch};
+
+    /// A page with one 100x100 rectangle at (50, 50) using `patch`.
+    fn scene(patch: PropsPatch) -> (Document, NodeId) {
+        let mut doc = Document::new(1);
+        let page = doc.pages()[0];
+        let id = doc.alloc_id();
+        let mut props = NodeKind::Rectangle.default_props();
+        props.apply(&PropsPatch { x: Some(50.0), y: Some(50.0), ..patch });
+        doc.apply(&Op::Insert { id, kind: NodeKind::Rectangle, parent: page, index: 0, props: Box::new(props) }).unwrap();
+        (doc, page)
+    }
+
+    fn render(doc: &Document, page: NodeId, threads: u16) -> CpuRenderer {
+        let mut r = CpuRenderer::new(200, 200, threads);
+        r.render(doc, page, &Camera::default(), Some(Color::WHITE));
+        r
+    }
+
+    fn pixel(r: &CpuRenderer, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * 200 + x) * 4;
+        r.pixels()[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn linear_gradient_and_rotation() {
+        let stops = r##"[{"position":0,"color":"#FF0000"},{"position":1,"color":"#0000FF"}]"##;
+        let paint = |t: &str| serde_json::from_str::<Paint>(&format!(r#"{{"type":"GRADIENT_LINEAR","gradient_stops":{stops}{t}}}"#)).unwrap();
+        let (doc, page) = scene(PropsPatch { fills: Some(vec![paint("")]), ..Default::default() });
+        let r = render(&doc, page, 0);
+        let (left, right) = (pixel(&r, 52, 100), pixel(&r, 147, 100));
+        assert!(left[0] > 230 && left[2] < 25, "left is red: {left:?}");
+        assert!(right[2] > 230 && right[0] < 25, "right is blue: {right:?}");
+        // Top to bottom.
+        let (doc, page) = scene(PropsPatch { fills: Some(vec![paint(r#","gradient_transform":[[0,1,0],[-1,0,1]]"#)]), ..Default::default() });
+        let r = render(&doc, page, 0);
+        let (top, bottom) = (pixel(&r, 100, 52), pixel(&r, 100, 147));
+        assert!(top[0] > 230 && bottom[2] > 230, "top {top:?} bottom {bottom:?}");
+    }
+
+    #[test]
+    fn drop_shadow_and_layer_blur() {
+        let fills = Some(vec![Paint::solid(Color::BLACK)]);
+        let effects: Vec<Effect> = serde_json::from_str(r##"[{"type":"DROP_SHADOW","color":"#FF0000","offset":{"x":0,"y":20},"radius":0}]"##).unwrap();
+        let (doc, page) = scene(PropsPatch { fills: fills.clone(), effects: Some(effects), ..Default::default() });
+        // Multi-threaded renderers fall back to a single-threaded context for filters.
+        let r = render(&doc, page, 2);
+        assert_eq!(pixel(&r, 100, 160), [255, 0, 0, 255], "shadow below the shape");
+        assert_eq!(pixel(&r, 100, 100), [0, 0, 0, 255], "shape on top of its shadow");
+        assert_eq!(pixel(&r, 100, 40), [255, 255, 255, 255], "nothing above");
+
+        let effects: Vec<Effect> = serde_json::from_str(r#"[{"type":"LAYER_BLUR","radius":20}]"#).unwrap();
+        let (doc, page) = scene(PropsPatch { fills, effects: Some(effects), ..Default::default() });
+        let r = render(&doc, page, 0);
+        let edge = pixel(&r, 50, 100);
+        assert!(edge[0] > 60 && edge[0] < 200, "blurred edge is gray: {edge:?}");
+    }
+
+    #[test]
+    fn multiply_blend() {
+        let mut doc = scene(PropsPatch { fills: Some(vec![Paint::solid("#00FFFF".parse().unwrap())]), ..Default::default() }).0;
+        let page = doc.pages()[0];
+        let id = doc.alloc_id();
+        let mut props = NodeKind::Rectangle.default_props();
+        props.apply(&PropsPatch {
+            x: Some(100.0),
+            y: Some(50.0),
+            fills: Some(vec![Paint::solid("#FFFF00".parse().unwrap())]),
+            blend_mode: Some(fg_model::BlendMode::Multiply),
+            ..Default::default()
+        });
+        doc.apply(&Op::Insert { id, kind: NodeKind::Rectangle, parent: page, index: 1, props: Box::new(props) }).unwrap();
+        let r = render(&doc, page, 0);
+        assert_eq!(pixel(&r, 125, 100), [0, 255, 0, 255], "cyan x yellow = green");
+        assert_eq!(pixel(&r, 175, 100), [255, 255, 0, 255], "yellow over white stays yellow");
+    }
 }
