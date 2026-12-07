@@ -89,6 +89,9 @@ pub const ICON_DETACH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 pub const ICON_VARIABLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3.8 19 7.9v8.2l-7 4.1-7-4.1V7.9z" stroke="black" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="12" cy="12" r="2" fill="black"/></svg>"#;
 pub const ICON_ROTATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18.5 12a6.5 6.5 0 1 1-2-4.7M17 3.8v3.9h-3.9" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
+/// Edit a paint on the canvas: a gradient line with two end points.
+pub const ICON_PAINT_EDIT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6.5 17.5l11-11" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round"/><circle cx="6.5" cy="17.5" r="2.5" fill="black"/><circle cx="17.5" cy="6.5" r="2.5" stroke="black" stroke-width="1.5" fill="none"/></svg>"#;
+
 /// Selection handles, by position on the node's local box (fractions).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {

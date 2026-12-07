@@ -64,6 +64,8 @@ pub(crate) enum Drag {
     VectorMarquee { id: NodeId, start: KPoint, current: KPoint, base: Vec<PointRef>, paths: vedit::Paths, click_exits: bool },
     /// Ctrl+drag on a segment: bends it through the pointer.
     VectorBend { id: NodeId, seg: PointRef, t: f64, paths: vedit::Paths, rules: Vec<fg_model::WindingRule>, gesture: String },
+    /// Dragging a gradient handle/stop or the image crop (see `paint_edit_ui.rs`).
+    Paint(crate::paint_edit_ui::PaintDrag),
 }
 
 pub struct Editor {
@@ -103,6 +105,8 @@ pub struct Editor {
     pub(crate) pen: Option<crate::pen::Pen>,
     /// Vector whose points are being edited.
     pub(crate) vector_edit: Option<VectorEdit>,
+    /// Gradient or image crop being edited on the canvas.
+    pub(crate) paint_edit: Option<crate::paint_edit_ui::PaintEdit>,
     /// Properties panel: per-corner radius fields shown.
     pub(crate) corners_expanded: bool,
     /// The variables table is open, showing this collection.
@@ -217,6 +221,7 @@ impl Editor {
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
             pen: None,
             vector_edit: None,
+            paint_edit: None,
             renaming: None,
             context_menu: None,
             corners_expanded: false,
@@ -327,7 +332,7 @@ impl Editor {
         self.status = Some((msg, Instant::now()));
     }
 
-    fn next_gesture(&mut self, kind: &str) -> String {
+    pub(crate) fn next_gesture(&mut self, kind: &str) -> String {
         self.gesture_seq += 1;
         format!("{kind}-{}", self.gesture_seq)
     }
@@ -492,7 +497,7 @@ impl Editor {
     }
 
     fn handle_at_many(&self, p: Point<Pixels>) -> Option<Handle> {
-        if self.vector_edit.is_some() {
+        if self.vector_edit.is_some() || self.paint_edit.is_some() {
             return None;
         }
         if self.engine.borrow().selection().len() < 2 {
@@ -512,7 +517,7 @@ impl Editor {
         let [id] = engine.selection() else { return None };
         let doc = engine.document();
         let n = doc.get(*id)?;
-        if matches!(n.kind, NodeKind::Page | NodeKind::Document) || n.props.locked || self.vector_edit.is_some() {
+        if matches!(n.kind, NodeKind::Page | NodeKind::Document) || n.props.locked || self.vector_edit.is_some() || self.paint_edit.is_some() {
             return None;
         }
         let t = self.page_to_window() * doc.page_transform(*id);
@@ -643,6 +648,10 @@ impl Editor {
         if self.pen.is_some() && matches!(key, "enter" | "escape") {
             self.finish_pen(cx);
             self.set_tool(Tool::Move);
+            cx.notify();
+            return;
+        }
+        if self.paint_edit.is_some() && self.paint_key(key, cx) {
             cx.notify();
             return;
         }
@@ -1328,7 +1337,7 @@ impl Editor {
                 }
             }
             Tool::Move | Tool::Hand => {
-                if !self.mouse_down_vector(ev, p, cx) {
+                if !self.mouse_down_paint(p, cx) && !self.mouse_down_vector(ev, p, cx) {
                     self.mouse_down_select(ev, p, window, cx);
                 }
             }
@@ -1635,6 +1644,7 @@ impl Editor {
                 self.drag = Some(Drag::VectorMarquee { id, start, current: p, base, paths, click_exits });
                 cx.notify();
             }
+            Some(Drag::Paint(d)) => self.drag_paint(d, p, shift, cx),
             Some(Drag::VectorBend { id, seg, t, paths, rules, gesture }) => {
                 let mut new = paths.clone();
                 vedit::bend_segment(&mut new, seg, t, p);
@@ -1888,6 +1898,8 @@ impl Editor {
 
     fn canvas_element(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.check_vector_edit();
+        self.check_paint_edit();
+        let paint_overlay = self.paint_overlay();
         let (overlays, handles, marquee, size_label, animating) = self.overlays();
         let labels: Vec<(KPoint, String, u32)> = {
             let e = self.engine.borrow();
@@ -1978,6 +1990,9 @@ impl Editor {
                 canvas::paint_handles(&handles, marquee, size_label.as_ref(), &camera, bounds, window, cx);
                 if let Some((path, anchors, pen_handles)) = &pen_preview {
                     canvas::paint_pen(path, anchors, pen_handles, &camera, bounds, window);
+                }
+                if let Some(o) = &paint_overlay {
+                    canvas::paint_paint_edit(o, &camera, bounds, window);
                 }
                 if let Some(edit) = &text_edit {
                     let focus = edit.read(cx).focus.clone();
