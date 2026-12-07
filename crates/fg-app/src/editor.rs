@@ -1426,6 +1426,18 @@ impl Editor {
                     Some(v) => u["opacity"] = (v / 100.0).clamp(0.0, 1.0).into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },
+                "dash" => {
+                    let parts: Result<Vec<f64>, _> = value
+                        .split([',', ' '])
+                        .filter(|t| !t.is_empty())
+                        .map(|t| t.parse::<f64>())
+                        .collect();
+                    u["dash_pattern"] = match parts {
+                        _ if value.is_empty() || value.eq_ignore_ascii_case("solid") => json!([]),
+                        Ok(v) if v.iter().all(|d| *d >= 0.0) => json!(v),
+                        _ => return self.set_status(format!("'{value}' is not a dash pattern (e.g. 4, 4)")),
+                    };
+                }
                 "font_weight" => match num() {
                     Some(v) => u["font_weight"] = (v.clamp(1.0, 1000.0) as u16).into(),
                     None => return self.set_status(format!("'{value}' is not a weight")),

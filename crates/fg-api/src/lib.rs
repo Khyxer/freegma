@@ -45,7 +45,8 @@ impl Response {
 pub const AGENT_GUIDE: &str = r##"Freegma is a vector design tool (like Figma). You edit a document made of pages and layers.
 
 Model
-- Tree: PAGE > layers. FRAME and GROUP can contain children; RECTANGLE, ELLIPSE and TEXT can't.
+- Tree: PAGE > layers. FRAME and GROUP can contain children; RECTANGLE, ELLIPSE, TEXT and VECTOR can't.
+- VECTOR: free-form shapes from SVG path data, e.g. {"type":"VECTOR","vector_paths":[{"data":"M 0 0 L 24 12 L 0 24 Z"}],"fills":["#000000"],"strokes":[]} (default: 1px black stroke, no fill). Path coordinates are added to x/y; Freegma then moves x/y to the paths' top-left. Resizing scales the paths. Strokes: stroke_cap, stroke_join, dash_pattern.
 - Ids look like "1:23". Children order is bottom to top (last child is drawn on top).
 - x/y are relative to the parent, in pixels; y grows downward. rotation is in degrees, clockwise.
 - Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
@@ -136,6 +137,40 @@ mod tests {
         let back = Document::from_bytes(&e.document().to_bytes(), 1).unwrap();
         assert!(back.image(&hash).is_some());
         assert_eq!(back.to_json(), e.document().to_json());
+    }
+
+    #[test]
+    fn vectors_keep_paths_and_box_in_sync() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "VECTOR", "x": 5, "vector_paths": [{"data": "M 10 20 L 110 20 L 60 70 Z"}]}
+        ]}))
+        .unwrap();
+        let v = |e: &Engine| e.document().get("1:2".parse().unwrap()).unwrap().props.clone();
+        let p = v(&e);
+        assert_eq!((p.x, p.y, p.width, p.height), (15.0, 20.0, 100.0, 50.0), "box moves to the paths' bounds");
+        assert_eq!(p.vector_paths[0].data, "M 0 0 L 100 0 L 50 50 Z");
+
+        // Resizing scales the paths.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "width": 200, "height": 25}]})).unwrap();
+        assert_eq!(v(&e).vector_paths[0].data, "M 0 0 L 200 0 L 100 25 Z");
+        // Unrelated edits don't touch them (no drift from rounding).
+        let before = v(&e).vector_paths.clone();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "name": "Tri"}]})).unwrap();
+        assert_eq!(v(&e).vector_paths, before);
+
+        // New paths on a rotated vector: the shape stays where the paths say on screen.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "rotation": 90}]})).unwrap();
+        let t_before = e.document().page_transform("1:2".parse().unwrap());
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "vector_paths": [{"data": "M 50 10 L 250 10 L 150 35 Z"}]}]})).unwrap();
+        let t_after = e.document().page_transform("1:2".parse().unwrap());
+        let p = v(&e);
+        assert_eq!((p.width, p.height), (200.0, 25.0));
+        let (a, b) = (t_before * kurbo::Point::new(50.0, 10.0), t_after * kurbo::Point::new(0.0, 0.0));
+        assert!((a - b).hypot() < 1e-6, "{a:?} vs {b:?}");
+
+        let err = exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "vector_paths": [{"data": "M 0 0 Q"}]}]})).unwrap_err();
+        assert!(err.to_string().contains("invalid SVG path data"), "{err}");
     }
 
     #[test]

@@ -35,6 +35,7 @@ fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Group => "◫",
         NodeKind::Rectangle => "□",
         NodeKind::Ellipse => "○",
+        NodeKind::Vector => "✎",
         NodeKind::Text => "T",
         NodeKind::Page | NodeKind::Document => "",
     }

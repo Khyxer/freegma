@@ -78,6 +78,50 @@ fn node_path(kind: NodeKind, w: f64, h: f64, radius: f64, spread: f64) -> BezPat
     }
 }
 
+/// Outline of a node in its local space and the fill rule to use with it.
+/// Shapes can be grown by `spread` (negative shrinks); vectors ignore it.
+pub fn outline(n: &fg_model::Node, spread: f64) -> (BezPath, Fill) {
+    let p = &n.props;
+    match n.kind {
+        NodeKind::Vector => {
+            let mut out = BezPath::new();
+            for vp in &p.vector_paths {
+                if let Ok(path) = vp.parse() {
+                    out.extend(path.iter());
+                }
+            }
+            let rule = match p.vector_paths.first().map(|v| v.winding_rule) {
+                Some(fg_model::WindingRule::Evenodd) => Fill::EvenOdd,
+                _ => Fill::NonZero,
+            };
+            (out, rule)
+        }
+        _ => (node_path(n.kind, p.width, p.height, p.corner_radius, spread), Fill::NonZero),
+    }
+}
+
+/// The stroke style of a node (width given separately for inside/outside alignment).
+fn stroke_style(p: &Props, width: f64) -> Stroke {
+    use fg_model::{StrokeCap, StrokeJoin};
+    use vello_cpu::kurbo::{Cap, Join};
+    let cap = match p.stroke_cap {
+        StrokeCap::None => Cap::Butt,
+        StrokeCap::Round => Cap::Round,
+        StrokeCap::Square => Cap::Square,
+    };
+    let join = match p.stroke_join {
+        StrokeJoin::Miter => Join::Miter,
+        StrokeJoin::Bevel => Join::Bevel,
+        StrokeJoin::Round => Join::Round,
+    };
+    let mut stroke = Stroke::new(width).with_caps(cap).with_join(join);
+    let dashes: Vec<f64> = p.dash_pattern.iter().copied().filter(|d| d.is_finite() && *d >= 0.0).collect();
+    if dashes.iter().sum::<f64>() > 0.0 {
+        stroke = stroke.with_dashes(0.0, dashes);
+    }
+    stroke
+}
+
 /// Whether drawing `id` needs filter layers.
 pub fn subtree_has_filters(doc: &Document, id: NodeId) -> bool {
     let Some(n) = doc.get(id) else { return false };
@@ -174,7 +218,8 @@ impl CpuRenderer {
 
         let t = parent_t * n.local_transform();
         let (w, h) = (p.width, p.height);
-        let stroke_pad = if p.strokes.is_empty() { 0.0 } else { p.stroke_weight };
+        // Miter joins and caps on vectors can reach further than the stroke width.
+        let stroke_pad = if p.strokes.is_empty() { 0.0 } else if n.kind == NodeKind::Vector { p.stroke_weight * 2.0 } else { p.stroke_weight };
         let effect_pad = p.effects.iter().map(Effect::outset).fold(0.0, f64::max);
         let local_box = Rect::new(-stroke_pad, -stroke_pad, w + stroke_pad, h + stroke_pad);
         let bbox = t.transform_rect_bbox(local_box).inflate(effect_pad * scale_of(t), effect_pad * scale_of(t));
@@ -198,7 +243,7 @@ impl CpuRenderer {
         for e in &p.effects {
             if let Effect::DropShadow { color, offset, radius, spread, visible: true } = e {
                 let (dx, dy) = (offset.x, offset.y);
-                if *spread != 0.0 && has_shape {
+                if *spread != 0.0 && has_shape && n.kind != NodeKind::Vector {
                     // Shape-based shadow: the grown outline, offset and blurred.
                     let path = node_path(n.kind, w, h, p.corner_radius, *spread);
                     self.ctx.set_transform(Affine::scale(s));
@@ -247,14 +292,16 @@ impl CpuRenderer {
         let p = &n.props;
         let (w, h) = (p.width, p.height);
         let has_shape = !matches!(n.kind, NodeKind::Group | NodeKind::Text);
-        let path = node_path(n.kind, w, h, p.corner_radius, 0.0);
+        let (path, rule) = outline(n, 0.0);
         if has_shape && self_visible {
+            self.ctx.set_fill_rule(rule);
             for paint in &p.fills {
                 self.draw_paint(doc, paint, t, w, h, Shape::Fill(&path));
             }
+            self.ctx.set_fill_rule(Fill::NonZero);
             for e in &p.effects {
                 if let Effect::InnerShadow { color, offset, radius, spread, visible: true } = e {
-                    self.draw_inner_shadow(n.kind, p, t, &path, *color, (offset.x, offset.y), *radius, *spread);
+                    self.draw_inner_shadow(n, t, &path, rule, *color, (offset.x, offset.y), *radius, *spread);
                 }
             }
         }
@@ -262,7 +309,9 @@ impl CpuRenderer {
         if !n.children.is_empty() {
             if clips {
                 self.ctx.set_transform(t);
+                self.ctx.set_fill_rule(rule);
                 self.ctx.push_clip_layer(&path);
+                self.ctx.set_fill_rule(Fill::NonZero);
             }
             for &c in &n.children {
                 self.draw_node(doc, c, t, viewport, stats);
@@ -278,20 +327,24 @@ impl CpuRenderer {
 
         // Strokes go on top of fills and children.
         if has_shape && self_visible && !p.strokes.is_empty() && p.stroke_weight > 0.0 {
-            self.draw_strokes(doc, &path, t, w, h, p.stroke_weight, p.stroke_align, &p.strokes);
+            // Open paths can only be stroked centered.
+            let align = if n.kind == NodeKind::Vector && fg_model::has_open_subpath(&path) { StrokeAlign::Center } else { p.stroke_align };
+            self.draw_strokes(doc, p, &path, rule, t, align);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_inner_shadow(&mut self, kind: NodeKind, p: &Props, t: Affine, path: &BezPath, color: Color, (dx, dy): (f64, f64), radius: f64, spread: f64) {
+    fn draw_inner_shadow(&mut self, n: &fg_model::Node, t: Affine, path: &BezPath, rule: Fill, color: Color, (dx, dy): (f64, f64), radius: f64, spread: f64) {
         let s = scale_of(t);
-        let (w, h) = (p.width, p.height);
+        let (w, h) = (n.props.width, n.props.height);
         // Everything outside the (offset, shrunk) shape casts the shadow inward.
         let m = radius * 3.0 + dx.abs() + dy.abs() + spread.abs() + 1.0;
         let mut source = Rect::new(-m, -m, w + m, h + m).to_path(0.1);
-        source.extend(node_path(kind, w, h, p.corner_radius, -spread).iter());
+        source.extend(outline(n, -spread).0.iter());
         self.ctx.set_transform(t);
+        self.ctx.set_fill_rule(rule);
         self.ctx.push_clip_layer(path);
+        self.ctx.set_fill_rule(Fill::NonZero);
         self.ctx.set_transform(Affine::scale(s));
         self.ctx.push_filter_layer(blur_filter(radius));
         self.ctx.set_transform(Affine::translate((dx * s, dy * s)) * t);
@@ -482,7 +535,8 @@ impl CpuRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_strokes(&mut self, doc: &Document, path: &BezPath, t: Affine, w: f64, h: f64, weight: f64, align: StrokeAlign, paints: &[Paint]) {
+    fn draw_strokes(&mut self, doc: &Document, p: &Props, path: &BezPath, rule: Fill, t: Affine, align: StrokeAlign) {
+        let (w, h, weight) = (p.width, p.height, p.stroke_weight);
         self.ctx.set_transform(t);
         let width = match align {
             StrokeAlign::Center => weight,
@@ -490,7 +544,11 @@ impl CpuRenderer {
         };
         match align {
             StrokeAlign::Center => {}
-            StrokeAlign::Inside => self.ctx.push_clip_layer(path),
+            StrokeAlign::Inside => {
+                self.ctx.set_fill_rule(rule);
+                self.ctx.push_clip_layer(path);
+                self.ctx.set_fill_rule(Fill::NonZero);
+            }
             StrokeAlign::Outside => {
                 // Clip to everything *outside* the shape (even-odd with a big rect).
                 let m = weight * 2.0 + 1.0;
@@ -501,8 +559,8 @@ impl CpuRenderer {
                 self.ctx.set_fill_rule(Fill::NonZero);
             }
         }
-        self.ctx.set_stroke(Stroke::new(width));
-        for paint in paints {
+        self.ctx.set_stroke(stroke_style(p, width));
+        for paint in &p.strokes {
             self.draw_paint(doc, paint, t, w, h, Shape::Stroke(path));
         }
         if align != StrokeAlign::Center {

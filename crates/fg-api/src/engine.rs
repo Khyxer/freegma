@@ -48,6 +48,8 @@ struct Tx<'a> {
     revert: Vec<Vec<Op>>,
     refs: HashMap<String, NodeId>,
     touched: Vec<NodeId>,
+    /// Vectors whose paths were set in this transaction (their box follows the paths).
+    paths_set: std::collections::HashSet<NodeId>,
 }
 
 impl Tx<'_> {
@@ -57,6 +59,15 @@ impl Tx<'_> {
             && let Some(parent) = self.doc.get(*id).and_then(|n| n.parent)
         {
             self.touched.push(parent);
+        }
+        match &op {
+            Op::Insert { id, kind: NodeKind::Vector, .. } => {
+                self.paths_set.insert(*id);
+            }
+            Op::Set { id, patch } if patch.vector_paths.is_some() => {
+                self.paths_set.insert(*id);
+            }
+            _ => {}
         }
         let inverse = self.doc.apply(&op)?;
         self.touched.push(op.target());
@@ -144,13 +155,17 @@ impl Engine {
             revert: vec![],
             refs: HashMap::new(),
             touched: vec![],
+            paths_set: Default::default(),
         };
         let result = run(&mut tx, cmd).and_then(|v| {
             if mutation {
                 check_images(&tx)?;
+                normalize_vectors(&mut tx)?;
                 refit_groups(&mut tx)?;
                 sync_instances(&mut tx)?;
                 relayout(&mut tx)?;
+                // Auto layout may have resized vectors: scale their paths to the new box.
+                normalize_vectors(&mut tx)?;
             }
             Ok(v)
         });
@@ -997,6 +1012,69 @@ fn check_images(tx: &Tx) -> Result<(), ApiError> {
         }
     }
     Ok(())
+}
+
+/// Keeps every vector's paths and box in agreement: the paths' bounding box
+/// is (0, 0, width, height). When the paths were set, the box (x, y, size)
+/// follows them, without moving them on screen; otherwise (resize, layout)
+/// the paths are scaled to the box.
+fn normalize_vectors(tx: &mut Tx) -> Result<(), ApiError> {
+    let paths_set = std::mem::take(&mut tx.paths_set);
+    let mut ids: Vec<NodeId> = tx.touched.clone();
+    ids.sort();
+    ids.dedup();
+    for id in ids {
+        let Some(n) = tx.doc.get(id).filter(|n| n.kind == NodeKind::Vector) else { continue };
+        let p = n.props.clone();
+        let paths = fg_model::parse_paths(&p.vector_paths).map_err(|e| ApiError::Invalid(format!("{id}: {e}")))?;
+        let Some(b) = fg_model::paths_bounds(&paths) else { continue };
+        // Paths are written rounded to 0.001 px: tolerate that, or every edit would rescale them a bit.
+        let close = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let mut patch = PropsPatch::default();
+        if paths_set.contains(&id) {
+            if close(b.x0, 0.0) && close(b.y0, 0.0) && close(b.width(), p.width) && close(b.height(), p.height) {
+                continue;
+            }
+            // New box at the paths' bounds, keeping them in place on screen
+            // (also when rotated around the box center).
+            let shift = kurbo::Affine::translate((-b.x0, -b.y0));
+            let o = kurbo::Vec2::new(b.x0, b.y0);
+            let c_old = kurbo::Vec2::new(p.width / 2.0, p.height / 2.0);
+            let c_new = kurbo::Vec2::new(b.width() / 2.0, b.height() / 2.0);
+            let rot = kurbo::Affine::rotate(p.rotation.to_radians());
+            let d = rot * (o + c_new - c_old).to_point() - kurbo::Point::ORIGIN + c_old - c_new;
+            patch.x = Some(round3(p.x + d.x));
+            patch.y = Some(round3(p.y + d.y));
+            patch.width = Some(b.width());
+            patch.height = Some(b.height());
+            patch.vector_paths = Some(transform_paths(&p.vector_paths, &paths, shift));
+        } else {
+            let sx = if b.width() > 1e-9 { p.width / b.width() } else { 1.0 };
+            let sy = if b.height() > 1e-9 { p.height / b.height() } else { 1.0 };
+            if close(sx, 1.0) && close(sy, 1.0) && close(b.x0, 0.0) && close(b.y0, 0.0) {
+                continue;
+            }
+            let t = kurbo::Affine::scale_non_uniform(sx, sy) * kurbo::Affine::translate((-b.x0, -b.y0));
+            patch.vector_paths = Some(transform_paths(&p.vector_paths, &paths, t));
+            // Degenerate axes (straight lines) keep their size.
+            patch.width = Some(b.width() * sx);
+            patch.height = Some(b.height() * sy);
+        }
+        tx.apply(Op::Set { id, patch: Box::new(patch) })?;
+    }
+    tx.paths_set.clear();
+    Ok(())
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn transform_paths(src: &[fg_model::VectorPath], parsed: &[kurbo::BezPath], t: kurbo::Affine) -> Vec<fg_model::VectorPath> {
+    src.iter()
+        .zip(parsed)
+        .map(|(vp, path)| fg_model::VectorPath { data: fg_model::path_to_svg(&(t * path.clone())), winding_rule: vp.winding_rule })
+        .collect()
 }
 
 /// Reads image bytes from a path or base64 data.

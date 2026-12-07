@@ -9,13 +9,15 @@ mod document;
 mod images;
 mod ops;
 mod props;
+mod vector;
 
 pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use images::{ImageAsset, MAX_IMAGE_SIDE, sample_png};
 pub use ops::Op;
+pub use vector::{VectorPath, WindingRule, has_open_subpath, parse_paths, path_to_svg, paths_bounds};
 pub use props::{
-    BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, TextAlign,
+    BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,
     TextAutoResize,
 };
 
@@ -106,6 +108,8 @@ pub enum NodeKind {
     Rectangle,
     Ellipse,
     Text,
+    /// Free-form shape made of `vector_paths` (pen tool, icons, flattened shapes).
+    Vector,
 }
 
 impl NodeKind {
@@ -130,6 +134,7 @@ impl NodeKind {
             NodeKind::Rectangle => "RECTANGLE",
             NodeKind::Ellipse => "ELLIPSE",
             NodeKind::Text => "TEXT",
+            NodeKind::Vector => "VECTOR",
         }
     }
 
@@ -165,6 +170,11 @@ impl NodeKind {
             NodeKind::Ellipse => {
                 p.name = "Ellipse".into();
                 p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];
+            }
+            NodeKind::Vector => {
+                p.name = "Vector".into();
+                p.strokes = vec![Paint::solid(Color::BLACK)];
+                p.stroke_align = StrokeAlign::Center;
             }
             NodeKind::Text => {
                 p.name = "Text".into();

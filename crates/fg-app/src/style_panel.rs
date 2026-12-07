@@ -446,8 +446,46 @@ impl Editor {
                 })));
             }
             s = s.child(div().flex().gap(px(8.)).child(div().w(px(70.)).child(labeled("W", weight))).child(aligns));
+            let dash_text = node.props.dash_pattern.iter().map(|d| fmt(*d)).collect::<Vec<_>>().join(", ");
+            let dash = self.field("dash", if dash_text.is_empty() { "Solid".into() } else { dash_text }, window, cx);
+            let join = self.enum_dropdown("join", serde_json::to_value(node.props.stroke_join).unwrap_or_default(), &[("MITER", "Miter"), ("BEVEL", "Bevel"), ("ROUND", "Round")], id, "stroke_join", cx);
+            let mut row = div().flex().items_center().gap(px(8.)).child(labeled("Dash", dash)).child(join);
+            if node.kind == fg_model::NodeKind::Vector {
+                let cap = self.enum_dropdown("cap", serde_json::to_value(node.props.stroke_cap).unwrap_or_default(), &[("NONE", "Butt"), ("ROUND", "Round"), ("SQUARE", "Square")], id, "stroke_cap", cx);
+                row = row.child(cap);
+            }
+            s = s.child(row);
         }
         s
+    }
+
+    /// Small dropdown bound to an enum property (by its JSON names).
+    fn enum_dropdown<T: Into<serde_json::Value>>(
+        &mut self,
+        key: &str,
+        current: T,
+        options: &'static [(&'static str, &'static str)],
+        id: NodeId,
+        prop: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let cur: serde_json::Value = current.into();
+        let cur = cur.as_str().unwrap_or_default().to_string();
+        let selected = options.iter().position(|(v, _)| *v == cur);
+        let trigger = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(24.))
+            .px(px(4.))
+            .rounded(px(3.))
+            .hover(|s| s.bg(rgb(BG_HOVER)))
+            .child(div().text_color(rgb(TEXT)).child(selected.map_or("—", |i| options[i].1)))
+            .child(div().text_color(rgb(TEXT_MUTED)).child("▾"));
+        let labels = options.iter().map(|(_, l)| SharedString::from(*l)).collect();
+        self.dropdown(key, trigger, labels, selected, move |this, i, cx| {
+            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), prop: options[i].0}]}), cx);
+        }, cx)
     }
 
     fn stops_editor(&mut self, id: NodeId, key: &'static str, i: usize, stops: &[ColorStop], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {

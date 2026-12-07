@@ -110,6 +110,14 @@ props! {
     stroke_weight: f64 = 1.0,
     /// Where the stroke sits relative to the outline.
     stroke_align: StrokeAlign = StrokeAlign::Inside,
+    /// Line ends of open paths.
+    stroke_cap: StrokeCap = StrokeCap::None,
+    /// How stroke corners are drawn.
+    stroke_join: StrokeJoin = StrokeJoin::Miter,
+    /// Dashes: alternating dash and gap lengths in pixels, e.g. [4, 4]. Empty = solid.
+    dash_pattern: Vec<f64> = Vec::new(),
+    /// Vectors only: the shape's paths.
+    vector_paths: Vec<crate::VectorPath> = Vec::new(),
     /// Corner radius in pixels (rectangles and frames).
     corner_radius: f64 = 0.0,
     /// Frames only: hide children outside the frame bounds.
@@ -797,6 +805,22 @@ impl BlendMode {
             BlendMode::Luminosity => "Luminosity",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StrokeCap {
+    None,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum StrokeJoin {
+    Miter,
+    Bevel,
+    Round,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

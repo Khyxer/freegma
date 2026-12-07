@@ -79,7 +79,9 @@ pub fn render_bounds(doc: &Document, id: fg_model::NodeId) -> Option<kurbo::Rect
     let b = doc.page_bounds(id)?;
     let p = &n.props;
     let stroke = match (p.strokes.iter().any(|s| s.is_visible()), p.stroke_align) {
-        (false, _) | (true, fg_model::StrokeAlign::Inside) => 0.0,
+        (false, _) => 0.0,
+        (true, _) if n.kind == fg_model::NodeKind::Vector => p.stroke_weight,
+        (true, fg_model::StrokeAlign::Inside) => 0.0,
         (true, fg_model::StrokeAlign::Center) => p.stroke_weight / 2.0,
         (true, fg_model::StrokeAlign::Outside) => p.stroke_weight,
     };
@@ -106,6 +108,8 @@ pub fn visual_bounds(doc: &Document, id: fg_model::NodeId) -> Option<kurbo::Rect
     let p = &n.props;
     let stroke = if p.strokes.is_empty() {
         0.0
+    } else if n.kind == fg_model::NodeKind::Vector {
+        p.stroke_weight * 2.0
     } else {
         match p.stroke_align {
             fg_model::StrokeAlign::Inside => 0.0,

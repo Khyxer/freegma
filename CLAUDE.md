@@ -59,6 +59,12 @@ crates/
   overrides sobreviven). Variantes = `COMPONENT_SET` con nombres "prop=valor, …". Las
   propiedades de componente (TEXT/BOOLEAN/INSTANCE_SWAP) se vinculan a capas **por nombre** y
   sus valores son overrides.
+- **Vectores:** `VECTOR` con `vector_paths` (datos SVG + `winding_rule`, como Figma). Invariante: el
+  bbox exacto de los paths es (0,0,width,height). `normalize_vectors` (post-proceso, corre antes y
+  después de `relayout`) hace que el box siga a los paths cuando se cambian los paths, y que los
+  paths se escalen cuando cambia el box. Los paths se escriben redondeados a 0,001 px (tolerancia
+  0,01 para no reescalar en cada edición). `fg_render::cpu::outline(node)` da el contorno de
+  cualquier nodo (sirve para booleanas, máscaras, etc.).
 - **Auto layout:** nombres del plugin API de Figma (`layout_mode`, `item_spacing`, `padding_*`,
   `primary/counter_axis_align_items`, `layout_sizing_*` FIXED/HUG/FILL, `layout_positioning`).
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
@@ -112,11 +118,12 @@ Hecho:
 - panel de assets;
 - gradientes (lineal, radial, angular, diamante; `gradient_transform` como Figma), efectos
   (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns;
+- nodo VECTOR (paths SVG, normalización box/paths), stroke cap/join/guiones;
 - imágenes: `.fgm` zip, fills de imagen (FILL/FIT/CROP/TILE), `create_image`/`add_image`,
   arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
 
 Pendiente (orden propuesto):
-1. Herramienta pluma y vectores (redes vectoriales), booleanas, máscaras.
+1. Herramienta pluma (en curso), booleanas, máscaras; luego edición de puntos de vectores.
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
@@ -134,6 +141,9 @@ Deuda conocida:
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
 - Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
+- Vectores: se re-parsean los paths en cada render (cachear si pesa); con varios paths se usa
+  la regla de relleno del primero; `spread` de sombras no aplica a vectores; no hay redes
+  vectoriales (vertices/segments) ni edición de puntos todavía.
 - Imágenes: falta editar el recorte (CROP) sobre el canvas; la primera decodificación de una
   imagen grande puede bloquear el hilo de UI si le toca un tile síncrono (precalentar en
   segundo plano); copiar y pegar entre documentos no lleva las imágenes; `fg exec add_image`
