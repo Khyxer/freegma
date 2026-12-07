@@ -593,3 +593,58 @@ pub fn paint_pen(path: &kurbo::BezPath, anchors: &[(kurbo::Point, bool)], handle
         }
     });
 }
+
+/// Gradient handles or image crop frame (see `paint_edit.rs`), in page coordinates.
+pub fn paint_paint_edit(o: &crate::paint_edit::PaintOverlay, camera: &Camera, bounds: Bounds<Pixels>, window: &mut Window) {
+    use crate::paint_edit::MarkerShape;
+    let to_screen = |p: kurbo::Point| {
+        let (x, y) = camera.page_to_screen(p.x, p.y);
+        point(bounds.origin.x + px(x as f32), bounds.origin.y + px(y as f32))
+    };
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        let stroke = |window: &mut Window, pts: &[kurbo::Point], close: bool, width: f32, color: u32| {
+            let mut pb = PathBuilder::stroke(px(width));
+            for (i, p) in pts.iter().enumerate() {
+                if i == 0 {
+                    pb.move_to(to_screen(*p));
+                } else {
+                    pb.line_to(to_screen(*p));
+                }
+            }
+            if close {
+                pb.close();
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, rgb(color));
+            }
+        };
+        if o.outline.len() > 2 {
+            stroke(window, &o.outline, true, 1.5, crate::theme::ACCENT);
+        }
+        for (a, b) in &o.lines {
+            // A white halo under the line keeps it visible on any fill.
+            stroke(window, &[*a, *b], false, 3.0, 0xffffff);
+            stroke(window, &[*a, *b], false, 1.0, 0x1e1e1e);
+        }
+        for m in &o.markers {
+            let c = to_screen(m.p);
+            let ring = if m.selected { crate::theme::ACCENT } else { 0x1e1e1e };
+            match m.shape {
+                MarkerShape::Dot => {
+                    let r = Bounds::new(point(c.x - px(5.), c.y - px(5.)), size(px(10.), px(10.)));
+                    window.paint_quad(gpui::fill(r, rgb(0xffffff)).border_widths(px(1.5)).border_color(rgb(ring)).corner_radii(px(5.)));
+                }
+                MarkerShape::Square => {
+                    let r = Bounds::new(point(c.x - px(4.), c.y - px(4.)), size(px(8.), px(8.)));
+                    window.paint_quad(gpui::fill(r, rgb(0xffffff)).border_widths(px(1.)).border_color(rgb(crate::theme::ACCENT)));
+                }
+                MarkerShape::Swatch(color) => {
+                    let outer = Bounds::new(point(c.x - px(7.), c.y - px(7.)), size(px(14.), px(14.)));
+                    window.paint_quad(gpui::fill(outer, rgb(0xffffff)).border_widths(px(if m.selected { 2. } else { 1. })).border_color(rgb(ring)).corner_radii(px(3.)));
+                    let inner = Bounds::new(point(c.x - px(5.), c.y - px(5.)), size(px(10.), px(10.)));
+                    window.paint_quad(gpui::fill(inner, rgb(color)).corner_radii(px(2.)));
+                }
+            }
+        }
+    });
+}

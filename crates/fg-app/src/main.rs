@@ -26,6 +26,8 @@ mod rulers;
 mod live;
 mod panels;
 mod nav;
+mod paint_edit;
+mod paint_edit_ui;
 mod pen;
 mod recent;
 mod snap;

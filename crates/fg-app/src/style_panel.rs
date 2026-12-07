@@ -5,7 +5,7 @@ use crate::editor::{Editor, fmt};
 use crate::styles_ui::Slot;
 use crate::theme::*;
 use crate::widgets::*;
-use crate::tools::{ICON_EYE, ICON_EYE_OFF, ICON_ROTATE};
+use crate::tools::{ICON_EYE, ICON_EYE_OFF, ICON_PAINT_EDIT, ICON_ROTATE};
 use fg_model::{BlendMode, Color, ColorStop, Effect, Node, NodeId, Paint};
 use gpui::{Context, SharedString, Window, anchored, deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg};
 use kurbo::Affine;
@@ -423,6 +423,15 @@ impl Editor {
                         }
                     }, cx);
                 })));
+            }
+            if crate::paint_edit_ui::editable(paint) && self.range_fills(id, cx).is_none() {
+                let stroke = key == "strokes";
+                let active = self.paint_edit.as_ref().is_some_and(|e| e.id == id && e.stroke == stroke && e.index == i);
+                row = row.child(
+                    svg_button(format!("edit-{key}-{i}"), ICON_PAINT_EDIT)
+                        .when(active, |d| d.bg(rgb(BG_HOVER)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_paint_edit(id, stroke, i, cx))),
+                );
             }
             s = s.child(row.child(eye).child(remove));
             if let Some(g) = paint.gradient() {
