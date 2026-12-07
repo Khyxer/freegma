@@ -211,6 +211,8 @@ props! {
     constraints: Constraints = Constraints::default(),
     /// Frames: column/row/grid guides, e.g. [{"pattern":"COLUMNS","count":12,"gutter_size":20,"offset":0,"alignment":"STRETCH"}].
     layout_grids: Vec<LayoutGrid> = Vec::new(),
+    /// Pages: ruler guides, e.g. [{"axis":"X","offset":120}] (X = vertical line at x = offset).
+    guides: Vec<Guide> = Vec::new(),
     /// Instances only: the main component they mirror. Changing it swaps the instance to another component.
     component_id: Option<crate::NodeId> = None,
     /// Inside instances (managed by Freegma): the node in the main component this layer mirrors.
@@ -344,6 +346,21 @@ pub enum GridAlignment {
     Center,
     #[default]
     Stretch,
+}
+
+/// Guide axis: X is a vertical line (constant x), Y a horizontal one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum GuideAxis {
+    #[default]
+    X,
+    Y,
+}
+
+/// A ruler guide of a page (Figma's Guide).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Guide {
+    pub axis: GuideAxis,
+    pub offset: f64,
 }
 
 fn default_grid_color() -> Color {

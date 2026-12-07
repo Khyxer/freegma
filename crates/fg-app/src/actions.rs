@@ -45,6 +45,7 @@ pub(crate) enum Action {
     ZoomToSelection,
     Zoom100,
     ToggleLayoutGrids,
+    ToggleRulers,
     ZoomIn,
     ZoomOut,
     New,
@@ -72,7 +73,7 @@ const fn k(ctrl: bool, shift: bool, alt: bool, key: &'static str) -> Option<Keys
 
 impl Action {
     /// Actions without parameters (the ones a key can trigger).
-    pub const ALL: [Action; 44] = [
+    pub const ALL: [Action; 45] = [
         Action::Undo,
         Action::Redo,
         Action::Copy,
@@ -109,6 +110,7 @@ impl Action {
         Action::ZoomToSelection,
         Action::Zoom100,
         Action::ToggleLayoutGrids,
+        Action::ToggleRulers,
         Action::ZoomIn,
         Action::ZoomOut,
         Action::New,
@@ -157,6 +159,7 @@ impl Action {
             Action::ZoomToSelection => "Zoom to selection",
             Action::Zoom100 => "Zoom to 100%",
             Action::ToggleLayoutGrids => "Show layout grids",
+            Action::ToggleRulers => "Show rulers",
             Action::ZoomIn => "Zoom in",
             Action::ZoomOut => "Zoom out",
             Action::New => "New file",
@@ -210,6 +213,7 @@ impl Action {
             Action::ZoomToSelection => k(false, true, false, "2"),
             Action::Zoom100 => k(false, true, false, "0"),
             Action::ToggleLayoutGrids => k(true, true, false, "4"),
+            Action::ToggleRulers => k(false, true, false, "r"),
             Action::ZoomIn => k(true, false, false, "="),
             Action::ZoomOut => k(true, false, false, "-"),
             Action::New => k(true, false, false, "n"),
@@ -388,6 +392,7 @@ impl Editor {
             Action::DistributeV => distribute(self, "VERTICAL", cx),
             Action::ZoomToFit => self.fit_page(),
             Action::ZoomToSelection => self.fit(),
+            Action::ToggleRulers => self.show_rulers = !self.show_rulers,
             Action::ToggleLayoutGrids => {
                 self.show_grids = !self.show_grids;
                 self.set_status(if self.show_grids { "Layout grids shown".into() } else { "Layout grids hidden".into() });

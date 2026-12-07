@@ -21,7 +21,7 @@ pub use ops::Op;
 pub use text_style::{TextCase, TextDecoration, TextStyle, TextStyleRange};
 pub use vector::{VectorPath, WindingRule, has_open_subpath, parse_paths, path_to_svg, paths_bounds};
 pub use props::{
-    AlignContent, ConstraintType, Constraints, GridAlignment, GridPattern, LayoutGrid, LayoutWrap, BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, BooleanOperation, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,
+    AlignContent, ConstraintType, Constraints, GridAlignment, GridPattern, Guide, GuideAxis, LayoutGrid, LayoutWrap, BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, BooleanOperation, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,
     TextAutoResize,
 };
 

@@ -41,6 +41,7 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         "boolean_operation" => kind == NodeKind::BooleanOperation,
         "is_mask" => !matches!(kind, NodeKind::Page | NodeKind::Document),
         "explicit_variable_modes" | "bound_variables" => kind != NodeKind::Document,
+        "guides" => kind == NodeKind::Page,
         "layout_wrap" | "counter_axis_spacing" | "counter_axis_align_content" | "layout_grids" => kind.is_frame_like(),
         "min_width" | "max_width" | "min_height" | "max_height" | "constraints" => !matches!(kind, NodeKind::Page | NodeKind::Document),
         "fills" | "strokes" | "fill_style_id" | "stroke_style_id" | "stroke_weight" | "stroke_align" | "stroke_cap" | "stroke_join" | "dash_pattern" => {

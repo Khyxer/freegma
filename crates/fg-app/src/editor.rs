@@ -41,6 +41,8 @@ pub(crate) enum Drag {
     /// Dragging children of an auto layout frame: reorder instead of moving.
     Reorder { parent: NodeId, ids: Vec<NodeId>, index: Option<usize>, gesture: String },
     Text,
+    /// Dragging a ruler guide: `index` is None for a new one.
+    Guide { index: Option<usize>, guide: fg_model::Guide },
     /// Dragging a vector anchor or handle; `paths` are the page-space paths at the start.
     VectorPoint { id: NodeId, target: PointRef, part: Part, start: KPoint, paths: vedit::Paths, rules: Vec<fg_model::WindingRule>, gesture: String, moved: bool },
 }
@@ -54,7 +56,7 @@ pub struct Editor {
     pub(crate) canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) tiles: Rc<RefCell<TileCache>>,
     pub(crate) tool: Tool,
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
     gesture_seq: u64,
     space_down: bool,
     /// Absolute scale of the touchpad pinch in progress.
@@ -88,6 +90,8 @@ pub struct Editor {
     pub(crate) variables_open: bool,
     /// Layout grids are drawn (Ctrl+Shift+4).
     pub(crate) show_grids: bool,
+    /// Rulers along the canvas edges (Shift+R).
+    pub(crate) show_rulers: bool,
     /// Property chosen in the Variables section, waiting for a variable.
     pub(crate) binding_field: Option<String>,
     pub(crate) variables_collection: Option<NodeId>,
@@ -184,6 +188,7 @@ impl Editor {
             corners_expanded: false,
             variables_open: false,
             show_grids: true,
+            show_rulers: std::env::var("FG_RULERS").is_ok_and(|v| v == "1"),
             binding_field: None,
             variables_collection: None,
             layer_drop: None,
@@ -306,7 +311,7 @@ impl Editor {
     }
 
     /// Window point → canvas-local screen point → page point.
-    fn page_point(&self, p: Point<Pixels>) -> KPoint {
+    pub(crate) fn page_point(&self, p: Point<Pixels>) -> KPoint {
         let o = self.canvas_bounds.get().origin;
         let (x, y) = self.camera.get().screen_to_page(f32::from(p.x - o.x) as f64, f32::from(p.y - o.y) as f64);
         KPoint::new(x, y)
@@ -475,7 +480,7 @@ impl Editor {
 
     /// Rectangles (page coords) to snap to: visible siblings under `parent`
     /// except `exclude`, plus the parent frame itself.
-    fn snap_targets(&self, parent: NodeId, exclude: &[NodeId]) -> Vec<Rect> {
+    pub(crate) fn snap_targets(&self, parent: NodeId, exclude: &[NodeId]) -> Vec<Rect> {
         let engine = self.engine.borrow();
         let doc = engine.document();
         let b = self.canvas_bounds.get();
@@ -493,6 +498,9 @@ impl Editor {
             .filter(|r| r.intersect(view).area() > 0.0)
             .collect();
         out.extend(doc.page_bounds(parent));
+        if let Some(page) = doc.get(engine.current_page()) {
+            out.extend(crate::rulers::guide_targets(&page.props.guides));
+        }
         out
     }
 
@@ -514,7 +522,7 @@ impl Editor {
         .detach();
     }
 
-    fn snap_tolerance(&self) -> f64 {
+    pub(crate) fn snap_tolerance(&self) -> f64 {
         5.0 / self.camera.get().zoom
     }
 
@@ -1028,6 +1036,10 @@ impl Editor {
             self.stop_text_edit(window, cx);
         }
         window.focus(&self.focus, cx);
+        if self.pen.is_none() && self.guide_mouse_down(ev) {
+            cx.notify();
+            return;
+        }
 
         match self.tool {
             Tool::Pen => {
@@ -1354,10 +1366,17 @@ impl Editor {
                 }
                 self.drag = Some(Drag::Text);
             }
+            Some(Drag::Guide { index, guide }) => {
+                self.guide_mouse_move(index, guide, ev.position);
+                cx.notify();
+            }
             None => {
                 // Hover feedback.
+                let guide_cursor = if self.pen.is_none() && self.handle_at(ev.position).is_none() { self.guide_cursor(ev.position) } else { None };
                 let cursor = if self.space_down || self.tool == Tool::Hand {
                     CursorStyle::OpenHand
+                } else if let Some(c) = guide_cursor {
+                    c
                 } else if self.tool == Tool::Move {
                     match self.handle_at(ev.position).map(|(_, h)| h).or_else(|| self.handle_at_many(ev.position)) {
                         Some(h) => h.cursor(),
@@ -1437,6 +1456,7 @@ impl Editor {
                     edit.clone().update(cx, |e, _| e.mouse_up());
                 }
             }
+            Some(Drag::Guide { index, guide }) => self.guide_mouse_up(index, guide, ev.position, cx),
             Some(Drag::Pan { .. }) => {
                 self.cursor = if self.space_down || self.tool == Tool::Hand { CursorStyle::OpenHand } else { CursorStyle::Arrow };
             }
@@ -1613,6 +1633,19 @@ impl Editor {
         let guides = self.guides.clone();
         let engine = self.engine.clone();
         let camera = self.camera.get();
+        let (page_guides, dragging_guide) = {
+            let e = engine.borrow();
+            let g = e.document().get(e.current_page()).map(|p| p.props.guides.clone()).unwrap_or_default();
+            match &self.drag {
+                // The guide being moved is drawn at its new position only.
+                Some(Drag::Guide { index, guide }) => (g.into_iter().enumerate().filter(|(i, _)| Some(*i) != *index).map(|(_, g)| g).collect::<Vec<_>>(), Some(*guide)),
+                _ => (g, None),
+            }
+        };
+        let rulers_selection = self.show_rulers.then(|| {
+            let e = engine.borrow();
+            e.selection().iter().filter_map(|id| e.document().page_bounds(*id)).reduce(|a, b| a.union(b))
+        });
         let grids = if self.show_grids {
             let b = self.canvas_bounds.get();
             let (x0, y0) = camera.screen_to_page(0.0, 0.0);
@@ -1648,6 +1681,7 @@ impl Editor {
                 canvas::paint_overlays(&overlays, &camera, bounds, window, cx);
                 canvas::paint_frame_labels(&labels, &camera, bounds, window, cx);
                 canvas::paint_guides(&guides, &camera, bounds, window);
+                crate::rulers::paint_guides(&page_guides, dragging_guide, &camera, bounds, window, cx);
                 canvas::paint_handles(&handles, marquee, size_label.as_ref(), &camera, bounds, window, cx);
                 if let Some((path, anchors, pen_handles)) = &pen_preview {
                     canvas::paint_pen(path, anchors, pen_handles, &camera, bounds, window);
@@ -1656,6 +1690,9 @@ impl Editor {
                     let focus = edit.read(cx).focus.clone();
                     window.handle_input(&focus, ElementInputHandler::new(bounds, edit.clone()), cx);
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| edit.read(cx).paint(window));
+                }
+                if let Some(sel) = rulers_selection {
+                    crate::rulers::paint_rulers(&camera, bounds, sel, window, cx);
                 }
                 // Workers wake the editor when tiles are ready; nothing to schedule here.
                 let _ = incomplete;
