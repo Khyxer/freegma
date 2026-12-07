@@ -68,7 +68,7 @@ pub(crate) fn page_menu(page: NodeId) -> Vec<MenuEntry> {
 
 /// The File menu: new/open, recent files, save and export.
 pub(crate) fn file_menu(recent: usize) -> Vec<MenuEntry> {
-    let mut v = vec![A(Action::New), A(Action::Open), Sep];
+    let mut v = vec![A(Action::GoHome), Sep, A(Action::New), A(Action::Open), Sep];
     v.extend((0..recent).map(|i| A(Action::OpenRecent(i))));
     v.extend([Sep, A(Action::Save), A(Action::SaveAs), Sep, A(Action::PlaceImage), A(Action::Export)]);
     v

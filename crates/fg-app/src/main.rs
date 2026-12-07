@@ -1,6 +1,6 @@
 //! Freegma desktop app.
 //!
-//!   freegma [design.fgm]
+//!   freegma [design.fgm]   (no file: the file browser)
 //!
 //! Canvas: wheel pans · Ctrl+wheel zooms · middle-drag or Space+drag pans ·
 //! click selects (Ctrl+click / double-click: deep select) · drag moves · arrows nudge.
@@ -18,6 +18,7 @@ mod canvas;
 mod context_menu;
 mod editor;
 mod file_ops;
+mod home;
 mod font_picker;
 mod image_import;
 mod inspect;
@@ -41,8 +42,9 @@ mod theme;
 mod tools;
 mod vector_edit;
 mod widgets;
+mod workspace;
 
-use editor::Editor;
+use workspace::Workspace;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 
@@ -63,19 +65,9 @@ fn main() {
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut e = Editor::new(path.clone(), cx);
-                    if let Some(p) = path.as_deref().filter(|p| p.exists()) {
-                        e.remember_file(p);
-                    }
-                    e.recover_if_pending(cx);
-                    e.start_recovery_timer(cx);
-                    e
-                });
-                let focus = view.read(cx).focus_handle().clone();
-                window.focus(&focus, cx);
+                let view = cx.new(|cx| Workspace::new(path.clone(), cx));
                 let v = view.clone();
-                window.on_window_should_close(cx, move |window, cx| v.update(cx, |e, cx| e.should_close(window, cx)));
+                window.on_window_should_close(cx, move |window, cx| v.update(cx, |w, cx| w.should_close(window, cx)));
                 view
             },
         )

@@ -345,6 +345,14 @@ pub struct BatchParams {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct OpenFileParams {
+    /// The .fgm file to work on from now on (see the `files` tool). Omit to ask which file is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SaveParams {
     /// Where to write the .fgm file. Defaults to the file the document was opened from or last saved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -643,6 +651,7 @@ pub enum Command {
     Redo(Empty),
     Render(RenderParams),
     Save(SaveParams),
+    OpenFile(OpenFileParams),
 }
 
 impl Command {
@@ -734,6 +743,7 @@ impl Command {
             Command::Redo(_) => "redo",
             Command::Render(_) => "render",
             Command::Save(_) => "save",
+            Command::OpenFile(_) => "open_file",
         }
     }
 }

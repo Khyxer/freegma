@@ -140,3 +140,15 @@ impl Handle {
         }
     }
 }
+
+// Home screen icons.
+pub const ICON_CLOCK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="black" stroke-width="1.6" fill="none"/><path d="M12 7.5V12l3 2" stroke="black" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+pub const ICON_FILE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4v13h-11z" stroke="black" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M13.5 3.5v4h4" stroke="black" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>"#;
+pub const ICON_FOLDER: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z" stroke="black" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>"#;
+pub const ICON_TRASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 10.5v6M14 10.5v6" stroke="black" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+pub const ICON_STAR_FILLED: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m12 3.8 2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z" stroke="black" stroke-width="1.5" fill="black" stroke-linejoin="round"/></svg>"#;
+pub const ICON_PLUS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13" stroke="black" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>"#;
+pub const ICON_SEARCH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.8" stroke="black" stroke-width="1.6" fill="none"/><path d="m15 15 5 5" stroke="black" stroke-width="1.6" stroke-linecap="round"/></svg>"#;
+pub const ICON_GRID: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="6" height="6" rx="1" stroke="black" stroke-width="1.5" fill="none"/><rect x="13.5" y="4.5" width="6" height="6" rx="1" stroke="black" stroke-width="1.5" fill="none"/><rect x="4.5" y="13.5" width="6" height="6" rx="1" stroke="black" stroke-width="1.5" fill="none"/><rect x="13.5" y="13.5" width="6" height="6" rx="1" stroke="black" stroke-width="1.5" fill="none"/></svg>"#;
+pub const ICON_LIST: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14" stroke="black" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>"#;
+pub const ICON_MORE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.6" fill="black"/><circle cx="12" cy="12" r="1.6" fill="black"/><circle cx="18" cy="12" r="1.6" fill="black"/></svg>"#;

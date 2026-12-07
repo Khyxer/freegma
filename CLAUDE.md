@@ -26,6 +26,7 @@ crates/
   fg-api     Engine: ÚNICA vía para leer/cambiar el documento (UI, agentes, CLI)
   fg-mcp     servidor MCP (rmcp) con backend en vivo (app) o headless (archivo)
   fg-cli     `fg`: mcp, exec, render, stress
+  fg-library biblioteca local de archivos (drafts, proyectos, papelera, favoritos, recientes, miniaturas)
   fg-app     `freegma`: editor GPUI + socket en vivo para agentes
 ```
 
@@ -110,6 +111,21 @@ crates/
   editar de la fila Fill/Stroke (degradados e imágenes en CROP); Esc, clic fuera o cambiar la selección
   sale. Cada arrastre es un paso de undo (`run_merged`), recalculado desde la pintura inicial. Clic en
   la línea añade un stop, Supr borra el seleccionado (mínimo 2); en recorte, Shift = libre.
+- **Biblioteca de archivos y pestañas (como el file browser de Figma, pero local):** `fg-library` (sin
+  UI, con tests) gestiona `~/Freegma/` (o `$FG_LIBRARY`): `Drafts/`, `Projects/<proyecto>/`, carpetas
+  externas vinculadas, `.freegma/library.json` (favoritos, recientes, vinculadas, registros de la
+  papelera), `.freegma/trash/<id>/` (restaurable) y `.freegma/thumbnails/` (caché por ruta + mtime).
+  La ventana es un `Workspace` (`fg-app/src/workspace.rs`): pestaña Home (`home.rs`, el file browser:
+  Recents, Drafts, All projects, Trash, Starred, Projects, búsqueda, cuadrícula/lista, menús) + una
+  pestaña por archivo. El editor pide cosas al workspace con `EditorEvent` (Open, NewFile, OpenDialog,
+  CloseTab, SwitchTab, GoHome, Saved). Los archivos de la biblioteca se guardan solos (`autosave`: tras
+  1 s sin cambios, en segundo plano); los de fuera siguen con Ctrl+S. Tras cada guardado se regenera la
+  miniatura. Ctrl+N crea en Drafts y abre pestaña, Ctrl+W cierra, Ctrl+Tab cambia. El socket en vivo
+  es del workspace y apunta a la pestaña activa (con la Home visible, los comandos de documento dan
+  error). Agentes: herramienta MCP `files` (list/open/create/create_project/rename/duplicate/move/
+  trash/restore/star) en `fg-mcp/src/files.rs`, y el comando `open_file` (lo atienden la app, que abre
+  pestaña, o el servidor headless, que cambia de archivo). Los recientes del menú File salen de la
+  biblioteca (`recent.rs`).
 - **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
   offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
   regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
@@ -328,6 +344,11 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      imagen en CROP (mover, escalar, Shift).
    - exportación: panel Export (filas de export_settings, "+", formatos, carpeta con varias), sección
      Code (CSS/TW, copiar), pegar texto SVG y soltar archivos .svg.
+   - **file browser y pestañas** (lo más importante): `freegma` sin argumentos abre la Home; crear
+     archivo, abrir (doble clic, Ctrl+clic = pestaña nueva), renombrar (F2), duplicar, mover a proyecto
+     (menú y arrastrando a la barra lateral), favoritos, papelera (restaurar, borrar, vaciar), crear/
+     renombrar/borrar proyectos, búsqueda, cuadrícula/lista, ordenar, miniaturas; pestañas (cerrar con ×
+     o clic central, Ctrl+W, Ctrl+Tab, "+"), guardado automático y aviso al cerrar con archivos de fuera.
    - páginas y capas: duplicar página (menú), arrastrar páginas, Shift/Ctrl+clic en capas, Alt+clic en
      la flecha, scroll a la selección, autoscroll, Tab/Shift+Tab/Enter/Shift+Enter/`\`, Ctrl+A; botón
      File (recientes) y `fg exec --live '{"command":"save"}'`.
@@ -364,8 +385,11 @@ Deuda conocida:
   exportar una página da fondo transparente; el panel solo ofrece escalas (WIDTH/HEIGHT por API) y no
   edita el sufijo. Import SVG: pierde sombras interiores, spread, máscaras SVG, patrones y filtros
   complejos; el texto llega como vectores y el fondo/clip de un frame como VECTOR + máscara.
-- Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
-  en la misma ventana (no hay varias ventanas); dos instancias sin archivo
+- Biblioteca: la Home no se ha visto en pantalla (el agente que la escribió se cortó por límite de uso;
+  la terminé de integrar sin prueba visual); las pestañas no se pueden reordenar arrastrando; no hay
+  "vincular carpeta" en la UI (solo `Library::link_folder`); `tools/list` del MCP ya pesa ~55 KB
+  (`create_nodes` ~22 KB: compactar). Una sola ventana.
+- Archivo: diálogos sin probar a mano (no se pueden automatizar); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
 - Panel de capas, menú contextual, alinear y radios: sin probar a mano (las capturas se bloquean
   cuando el usuario está usando otra ventana: `capture.sh` ahora se niega en ese caso). El

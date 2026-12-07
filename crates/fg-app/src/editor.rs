@@ -68,6 +68,25 @@ pub(crate) enum Drag {
     Paint(crate::paint_edit_ui::PaintDrag),
 }
 
+/// What an editor asks of the workspace (tabs, files).
+pub enum EditorEvent {
+    /// Open a file (an existing tab for it is reused unless `new_tab`).
+    Open { path: PathBuf, new_tab: bool },
+    /// Ctrl+N: a new file in Drafts, in a new tab.
+    NewFile,
+    /// Ctrl+O.
+    OpenDialog,
+    /// Ctrl+W, after unsaved changes were dealt with.
+    CloseTab,
+    /// Ctrl+Tab / Ctrl+Shift+Tab.
+    SwitchTab(isize),
+    GoHome,
+    /// The document was written to `path` (for thumbnails and the file browser).
+    Saved { path: PathBuf, doc: Document },
+}
+
+impl gpui::EventEmitter<EditorEvent> for Editor {}
+
 pub struct Editor {
     pub(crate) focus: FocusHandle,
     pub(crate) engine: Rc<RefCell<Engine>>,
@@ -158,7 +177,10 @@ pub struct Editor {
     pub(crate) autoscroll: i8,
     /// Recently opened or saved files, most recent first.
     pub(crate) recent: Vec<PathBuf>,
-    _live: Option<crate::live::SocketGuard>,
+    /// The file is in the library: it saves itself (like Figma), no Ctrl+S needed.
+    pub(crate) autosave: bool,
+    /// Version seen at the last autosave tick (saves once edits pause).
+    pub(crate) autosave_seen: u64,
 }
 
 /// An agent counts as "working" this long after its last change.
@@ -253,12 +275,10 @@ impl Editor {
             scrolled_to: vec![],
             autoscroll: 0,
             recent: crate::recent::load_recent(),
-            _live: None,
+            autosave: false,
+            autosave_seen: 0,
         };
-        match crate::live::start(cx) {
-            Ok(guard) => me._live = Some(guard),
-            Err(e) => me.status = Some((format!("Agents can't connect: {e}"), Instant::now())),
-        }
+        me.start_autosave_timer(cx);
         me
     }
 
@@ -270,7 +290,7 @@ impl Editor {
     pub fn execute_remote(&mut self, req: LiveRequest, cx: &mut Context<Self>) -> Result<Response, String> {
         // Only the app knows the file the document belongs to.
         if let Command::Save(p) = req.command {
-            let r = self.save_for_agent(p.path);
+            let r = self.save_for_agent(p.path, cx);
             cx.notify();
             return r;
         }

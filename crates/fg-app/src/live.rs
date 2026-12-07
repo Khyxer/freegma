@@ -2,7 +2,7 @@
 //! document. Connections are served on background threads; every command is
 //! executed on the UI thread through the editor, so changes show up live.
 
-use crate::editor::Editor;
+use crate::workspace::Workspace;
 use fg_api::live::{LiveRequest, LiveResponse, socket_path};
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -22,7 +22,7 @@ impl Drop for SocketGuard {
     }
 }
 
-pub fn start(cx: &mut Context<Editor>) -> Result<SocketGuard, String> {
+pub fn start(cx: &mut Context<Workspace>) -> Result<SocketGuard, String> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -49,7 +49,7 @@ pub fn start(cx: &mut Context<Editor>) -> Result<SocketGuard, String> {
     cx.spawn(async move |this, cx| {
         while let Some((req, reply)) = rx.next().await {
             let id = req.id;
-            let Ok(result) = this.update(cx, |editor, cx| editor.execute_remote(req, cx)) else { break };
+            let Ok(result) = this.update(cx, |w, cx| w.execute_remote(req, cx)) else { break };
             reply.send(LiveResponse::from_result(id, result)).ok();
         }
     })

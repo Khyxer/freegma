@@ -11,6 +11,8 @@ use std::time::Duration;
 
 /// How often unsaved changes are copied to the recovery file.
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(20);
+/// Autosave check period; a library file saves after a tick without edits.
+const AUTOSAVE_TICK: Duration = Duration::from_secs(1);
 /// Export scales offered in the panel (like Figma's presets).
 pub(crate) const EXPORT_SCALES: [f64; 6] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
 /// Longest side of an exported image.
@@ -131,36 +133,59 @@ impl Editor {
         cx.notify();
     }
 
-    /// Ctrl+N: an empty document in this window.
-    pub(crate) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard(window, cx, Box::new(|e, cx| e.load_document(Document::new(1), None, cx)));
-    }
-
-    /// Ctrl+O: choose a .fgm file and open it in this window.
-    pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_discard(window, cx, Box::new(|_, cx| {
-            let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
-            cx.spawn(async move |this, cx| {
-                let Ok(Ok(Some(paths))) = rx.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |e, cx| e.open_path(path, cx)).ok();
-            })
-            .detach();
-        }));
-    }
-
-    pub(crate) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Document::from_bytes(&b, 1).map_err(|e| e.to_string())) {
-            Ok(doc) => {
-                self.remember_file(&path);
-                self.load_document(doc, Some(path), cx);
-                self.recover_if_pending(cx);
-            }
-            Err(e) => {
-                self.forget_file(&path);
-                self.set_status(format!("Couldn't open {}: {e}", path.display()))
-            }
+    /// Ctrl+W: closes this tab, after saving (library files) or asking.
+    pub(crate) fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.autosave && self.is_dirty() && let Some(path) = self.path.clone() {
+            self.write_to(&path, cx);
         }
+        self.confirm_discard(window, cx, Box::new(|_, cx| cx.emit(crate::editor::EditorEvent::CloseTab)));
+    }
+
+    /// Saves library files on their own, once edits pause (checked every
+    /// second; serialization and writing happen off the UI thread).
+    pub(crate) fn start_autosave_timer(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AUTOSAVE_TICK).await;
+                if this.update(cx, |e, cx| e.autosave_tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn autosave_tick(&mut self, cx: &mut Context<Self>) {
+        let version = self.engine.borrow().document().version();
+        let idle = version == self.autosave_seen;
+        self.autosave_seen = version;
+        if !self.autosave || !self.is_dirty() || !idle || self.drag.is_some() {
+            return;
+        }
+        let Some(path) = self.path.clone() else { return };
+        let doc = self.engine.borrow().document().clone();
+        self.saved_version = version;
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let d = doc.clone();
+            let r = cx.background_spawn(async move { fg_api::save_document(&d, &target) }).await;
+            this.update(cx, |e, cx| match r {
+                Ok(()) => {
+                    if e.path.as_deref() == Some(path.as_path()) {
+                        e.drop_recovery();
+                    }
+                    cx.emit(crate::editor::EditorEvent::Saved { path, doc });
+                    cx.notify();
+                }
+                Err(err) => {
+                    // Try again on the next tick.
+                    e.saved_version = u64::MAX;
+                    e.set_status(format!("Autosave failed: {err}"));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Loads the recovery copy of the current document if it's newer than the file.
@@ -187,7 +212,7 @@ impl Editor {
     fn save_then(&mut self, then: Option<Then>, cx: &mut Context<Self>) {
         match self.path.clone() {
             Some(path) => {
-                if self.write_to(&path) && let Some(then) = then {
+                if self.write_to(&path, cx) && let Some(then) = then {
                     then(self, cx);
                 }
             }
@@ -212,7 +237,7 @@ impl Editor {
             this.update(cx, |e, cx| {
                 // The old path's recovery copy is obsolete once saved elsewhere.
                 let old_rec = recovery_path(e.path.as_deref());
-                if e.write_to(&path) {
+                if e.write_to(&path, cx) {
                     if let Some(old) = old_rec {
                         std::fs::remove_file(old).ok();
                     }
@@ -229,7 +254,7 @@ impl Editor {
     }
 
     /// Writes the document to `path`; true on success.
-    pub(crate) fn write_to(&mut self, path: &Path) -> bool {
+    pub(crate) fn write_to(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let bytes = self.engine.borrow().document().to_bytes();
         // Write next to the file, then rename: a crash mid-write never leaves a broken file.
         let tmp = path.with_extension("fgm.saving");
@@ -241,7 +266,11 @@ impl Editor {
                 self.path = old;
                 self.saved_version = self.engine.borrow().document().version();
                 self.remember_file(path);
-                self.set_status(format!("Saved {}", path.display()));
+                if !self.autosave {
+                    self.set_status(format!("Saved {}", path.display()));
+                }
+                let doc = self.engine.borrow().document().clone();
+                cx.emit(crate::editor::EditorEvent::Saved { path: path.to_path_buf(), doc });
                 true
             }
             Err(e) => {
@@ -273,15 +302,6 @@ impl Editor {
             .ok();
         })
         .detach();
-    }
-
-    /// The window wants to close: allow it, or ask about unsaved changes first.
-    pub(crate) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.is_dirty() {
-            return true;
-        }
-        self.confirm_discard(window, cx, Box::new(|_, cx| cx.quit()));
-        false
     }
 
     // ---- Export -------------------------------------------------------------------

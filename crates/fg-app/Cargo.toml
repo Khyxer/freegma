@@ -12,6 +12,7 @@ path = "src/main.rs"
 fg-model.workspace = true
 fg-render.workspace = true
 fg-api.workspace = true
+fg-library.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 image.workspace = true

@@ -59,6 +59,10 @@ pub(crate) enum Action {
     DuplicatePage(NodeId),
     /// Index into the recent files list.
     OpenRecent(usize),
+    CloseTab,
+    NextTab,
+    PrevTab,
+    GoHome,
 }
 
 /// A key binding: modifiers plus the key name GPUI reports.
@@ -76,7 +80,7 @@ const fn k(ctrl: bool, shift: bool, alt: bool, key: &'static str) -> Option<Keys
 
 impl Action {
     /// Actions without parameters (the ones a key can trigger).
-    pub const ALL: [Action; 45] = [
+    pub const ALL: [Action; 48] = [
         Action::Undo,
         Action::Redo,
         Action::Copy,
@@ -121,6 +125,9 @@ impl Action {
         Action::Save,
         Action::SaveAs,
         Action::Export,
+        Action::CloseTab,
+        Action::NextTab,
+        Action::PrevTab,
         Action::PlaceImage,
     ];
 
@@ -175,6 +182,10 @@ impl Action {
             Action::DeletePage(_) => "Delete page",
             Action::DuplicatePage(_) => "Duplicate page",
             Action::OpenRecent(_) => "Open recent",
+            Action::CloseTab => "Close tab",
+            Action::NextTab => "Next tab",
+            Action::PrevTab => "Previous tab",
+            Action::GoHome => "Go to file browser",
         }
     }
 
@@ -227,7 +238,10 @@ impl Action {
             Action::SaveAs => k(true, true, false, "s"),
             Action::Export => k(true, true, false, "e"),
             Action::PlaceImage => k(true, true, false, "k"),
-            Action::RenamePage(_) | Action::DeletePage(_) | Action::DuplicatePage(_) | Action::OpenRecent(_) => None,
+            Action::RenamePage(_) | Action::DeletePage(_) | Action::DuplicatePage(_) | Action::OpenRecent(_) | Action::GoHome => None,
+            Action::CloseTab => k(true, false, false, "w"),
+            Action::NextTab => k(true, false, false, "tab"),
+            Action::PrevTab => k(true, true, false, "tab"),
         }
     }
 
@@ -411,8 +425,12 @@ impl Editor {
             }
             Action::ZoomIn => self.zoom_center(2f64.sqrt()),
             Action::ZoomOut => self.zoom_center(1.0 / 2f64.sqrt()),
-            Action::New => self.new_document(window, cx),
-            Action::Open => self.open_dialog(window, cx),
+            Action::New => cx.emit(crate::editor::EditorEvent::NewFile),
+            Action::Open => cx.emit(crate::editor::EditorEvent::OpenDialog),
+            Action::CloseTab => self.close_tab(window, cx),
+            Action::NextTab => cx.emit(crate::editor::EditorEvent::SwitchTab(1)),
+            Action::PrevTab => cx.emit(crate::editor::EditorEvent::SwitchTab(-1)),
+            Action::GoHome => cx.emit(crate::editor::EditorEvent::GoHome),
             Action::Save => self.save(cx),
             Action::SaveAs => self.save_as(cx),
             Action::Export => self.export_selection(cx),
@@ -425,7 +443,7 @@ impl Editor {
             }
             Action::OpenRecent(i) => {
                 if let Some(path) = self.recent.get(i).cloned() {
-                    self.confirm_discard(window, cx, Box::new(move |e, cx| e.open_path(path, cx)));
+                    cx.emit(crate::editor::EditorEvent::Open { path, new_tab: false });
                 }
             }
             Action::DeletePage(id) => {

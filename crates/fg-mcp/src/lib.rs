@@ -13,63 +13,84 @@ use rmcp::{ErrorData, Peer, RoleServer, ServerHandler, ServiceExt, tool, tool_ha
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub mod files;
+
 /// Where commands are executed.
 pub trait Backend: Send + Sync + 'static {
     fn execute(&self, cmd: Command, author: &str) -> Result<Response, String>;
     fn describe(&self) -> String;
 }
 
-/// Operates on a document file; saves after every change.
+/// Operates on a document file; saves after every change. `open_file`
+/// switches to another file.
 pub struct Headless {
-    engine: Mutex<Engine>,
-    path: PathBuf,
+    state: Mutex<(Engine, PathBuf)>,
+}
+
+/// Loads `path`, or an empty document if it doesn't exist.
+fn load(path: &Path) -> anyhow::Result<Document> {
+    // Single-writer for now: every session uses client 1, continuing the
+    // file's id sequence. Multiplayer will hand out distinct client ids.
+    let client = 1;
+    Ok(if path.exists() { Document::from_bytes(&std::fs::read(path)?, client)? } else { Document::new(client) })
+}
+
+fn write(engine: &Engine, path: &Path) -> std::io::Result<()> {
+    let tmp = path.with_extension("fgm.tmp");
+    std::fs::write(&tmp, engine.document().to_bytes())?;
+    std::fs::rename(tmp, path)
 }
 
 impl Headless {
     /// Opens `path`, or creates an empty document there if it doesn't exist.
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        // Single-writer for now: every session uses client 1, continuing the
-        // file's id sequence. Multiplayer will hand out distinct client ids.
-        let client = 1;
-        let doc = if path.exists() {
-            Document::from_bytes(&std::fs::read(path)?, client)?
-        } else {
-            Document::new(client)
-        };
-        let me = Self { engine: Mutex::new(Engine::new(doc)), path: path.to_path_buf() };
+        let engine = Engine::new(load(path)?);
         if !path.exists() {
-            me.save(&me.engine.lock().expect("not poisoned"))?;
+            write(&engine, path)?;
         }
-        Ok(me)
-    }
-
-    fn save(&self, engine: &Engine) -> std::io::Result<()> {
-        let tmp = self.path.with_extension("fgm.tmp");
-        std::fs::write(&tmp, engine.document().to_bytes())?;
-        std::fs::rename(tmp, &self.path)
+        Ok(Self { state: Mutex::new((engine, path.to_path_buf())) })
     }
 }
 
 impl Backend for Headless {
     fn execute(&self, cmd: Command, author: &str) -> Result<Response, String> {
-        // Every change is already on disk; `save` just writes to another path if asked.
-        if let Command::Save(p) = &cmd {
-            let engine = self.engine.lock().map_err(|_| "engine poisoned".to_string())?;
-            let path = p.path.as_deref().map_or(self.path.clone(), PathBuf::from);
-            fg_api::save_document(engine.document(), &path).map_err(|e| format!("couldn't save {}: {e}", path.display()))?;
-            return Ok(Response::Json(serde_json::json!({"saved": path.display().to_string()})));
+        let mut state = self.state.lock().map_err(|_| "engine poisoned".to_string())?;
+        let (engine, path) = &mut *state;
+        match &cmd {
+            // Every change is already on disk; `save` just writes to another path if asked.
+            Command::Save(p) => {
+                let to = p.path.as_deref().map_or(path.clone(), PathBuf::from);
+                fg_api::save_document(engine.document(), &to).map_err(|e| format!("couldn't save {}: {e}", to.display()))?;
+                return Ok(Response::Json(serde_json::json!({"saved": to.display().to_string()})));
+            }
+            Command::OpenFile(p) => {
+                let Some(to) = p.path.as_deref().map(PathBuf::from) else {
+                    return Ok(Response::Json(serde_json::json!({"path": path.display().to_string()})));
+                };
+                if !to.is_file() {
+                    return Err(format!("{} doesn't exist (create it with the files tool)", to.display()));
+                }
+                let doc = load(&to).map_err(|e| format!("couldn't open {}: {e}", to.display()))?;
+                *engine = Engine::new(doc);
+                *path = to.clone();
+                if let Ok(mut lib) = fg_library::Library::open_default() {
+                    lib.record_open(&to).ok();
+                }
+                return Ok(Response::Json(serde_json::json!({"opened": to.display().to_string()})));
+            }
+            _ => {}
         }
-        let mut engine = self.engine.lock().map_err(|_| "engine poisoned".to_string())?;
         let before = engine.document().version();
         let r = engine.execute(cmd, author).map_err(|e| e.to_string())?;
         if engine.document().version() != before {
-            self.save(&engine).map_err(|e| format!("changes applied but saving failed: {e}"))?;
+            write(engine, path).map_err(|e| format!("changes applied but saving failed: {e}"))?;
         }
         Ok(r)
     }
 
     fn describe(&self) -> String {
-        format!("headless, editing file {}", self.path.display())
+        let path = self.state.lock().map(|s| s.1.display().to_string()).unwrap_or_default();
+        format!("headless, editing file {path}")
     }
 }
 
@@ -444,6 +465,21 @@ impl FreegmaServer {
     #[tool(description = "Save the document to its .fgm file (or to `path`).")]
     async fn save(&self, p: Parameters<SaveParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::Save(p.0), &peer).await
+    }
+
+    #[tool(description = "The user's files (local library): list recents/drafts/a project/all/starred/projects/trash \
+        or search; open one to work on (live: opens a tab in the app); create, create_project, rename, duplicate, \
+        move, trash, restore, star.")]
+    async fn files(&self, p: Parameters<files::FilesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        let p = p.0;
+        if p.action == Some(files::FilesAction::Open) {
+            return self.call(Command::OpenFile(OpenFileParams { path: p.path }), &peer).await;
+        }
+        let r = tokio::task::spawn_blocking(move || files::run(&p)).await.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(match r {
+            Ok(v) => CallToolResult::success(vec![ContentBlock::text(v.to_string())]),
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
+        })
     }
 
     #[tool(description = "Render a node or page to a PNG image so you can see the result.")]

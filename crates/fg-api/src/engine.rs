@@ -150,6 +150,7 @@ impl Engine {
             Command::Redo(_) => return self.undo_redo(author, false),
             Command::Render(p) => return self.render(p),
             Command::Save(p) => return self.save(p),
+            Command::OpenFile(_) => return Err(ApiError::Invalid("open_file is answered by the app or the MCP server, not the engine".into())),
             _ => {}
         }
         let mutation = cmd.is_mutation();
@@ -2266,7 +2267,7 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
         Command::Batch(b) => {
             let mut results = vec![];
             for c in b.commands {
-                if matches!(c, Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_)) {
+                if matches!(c, Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_) | Command::OpenFile(_)) {
                     return Err(ApiError::Invalid(format!("{} can't be used inside a batch", c.name())));
                 }
                 let name = c.name();
@@ -2274,6 +2275,6 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             }
             json!({"results": results})
         }
-        Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_) => unreachable!("handled by Engine::execute"),
+        Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_) | Command::OpenFile(_) => unreachable!("handled by Engine::execute"),
     })
 }
