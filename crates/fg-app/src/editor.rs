@@ -66,7 +66,7 @@ pub struct Editor {
     field_subs: Vec<Subscription>,
     /// When each agent activity was first shown.
     activity_seen: HashMap<u64, Instant>,
-    status: Option<(String, Instant)>,
+    pub(crate) status: Option<(String, Instant)>,
     /// Agents seen on the live socket: name → (last request, last change).
     pub(crate) agents: HashMap<String, (Instant, Option<Instant>)>,
     /// Smart guides shown while dragging.
@@ -112,6 +112,15 @@ pub struct Editor {
     pub(crate) collapse_gen: u64,
     pub(crate) layer_rows: Rc<Vec<(usize, NodeId, bool)>>,
     pub(crate) layer_rows_key: Option<(u64, NodeId, u64)>,
+    /// Row last clicked in the layers panel (start of Shift+click ranges).
+    pub(crate) layer_anchor: Option<NodeId>,
+    pub(crate) layer_scroll: gpui::UniformListScrollHandle,
+    /// Selection the layers panel last scrolled to.
+    pub(crate) scrolled_to: Vec<NodeId>,
+    /// Layers panel autoscroll while dragging near its edges: -1 up, 1 down.
+    pub(crate) autoscroll: i8,
+    /// Recently opened or saved files, most recent first.
+    pub(crate) recent: Vec<PathBuf>,
     _live: Option<crate::live::SocketGuard>,
 }
 
@@ -194,6 +203,11 @@ impl Editor {
             collapse_gen: 0,
             layer_rows: Rc::new(vec![]),
             layer_rows_key: None,
+            layer_anchor: None,
+            layer_scroll: gpui::UniformListScrollHandle::new(),
+            scrolled_to: vec![],
+            autoscroll: 0,
+            recent: crate::recent::load_recent(),
             _live: None,
         };
         match crate::live::start(cx) {
@@ -209,6 +223,12 @@ impl Editor {
 
     /// Entry point for the live socket.
     pub fn execute_remote(&mut self, req: LiveRequest, cx: &mut Context<Self>) -> Result<Response, String> {
+        // Only the app knows the file the document belongs to.
+        if let Command::Save(p) = req.command {
+            let r = self.save_for_agent(p.path);
+            cx.notify();
+            return r;
+        }
         let before = self.engine.borrow().document().version();
         let r = self.engine.borrow_mut().execute(req.command, &req.author).map_err(|e| e.to_string());
         let changed = self.engine.borrow().document().version() != before;
@@ -592,6 +612,17 @@ impl Editor {
                 };
                 e.select(parent.into_iter().collect());
             }
+            "tab" if !ctrl => {
+                let next = {
+                    let e = self.engine.borrow();
+                    crate::nav::tab_target(e.document(), e.current_page(), e.selection(), !m.shift)
+                };
+                if let Some(id) = next {
+                    self.engine.borrow_mut().select(vec![id]);
+                }
+            }
+            "\\" if !ctrl => self.select_parent(),
+            "enter" if m.shift => self.select_parent(),
             "enter" => {
                 let target = {
                     let e = self.engine.borrow();
@@ -606,7 +637,10 @@ impl Editor {
                         self.start_text_edit(id, key, true, window, cx);
                     }
                     Some((id, NodeKind::Vector, _)) => self.vector_edit = Some(VectorEdit { id, selected: None }),
-                    Some((_, _, children)) if !children.is_empty() => self.engine.borrow_mut().select(children),
+                    Some((id, _, children)) if !children.is_empty() => {
+                        let kids = crate::nav::children_of(self.engine.borrow().document(), &[id]);
+                        self.engine.borrow_mut().select(if kids.is_empty() { children } else { kids });
+                    }
                     _ => {}
                 }
             }
@@ -642,6 +676,17 @@ impl Editor {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Shift+Enter or `\`: selects the parent of the selection (not the page).
+    fn select_parent(&mut self) {
+        let parent = {
+            let e = self.engine.borrow();
+            crate::nav::parent_of(e.document(), e.selection())
+        };
+        if let Some(p) = parent {
+            self.engine.borrow_mut().select(vec![p]);
+        }
     }
 
     /// Ctrl+D: top-level frames are placed to the right (like Figma), other

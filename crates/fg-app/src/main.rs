@@ -23,7 +23,9 @@ mod image_import;
 mod layers;
 mod live;
 mod panels;
+mod nav;
 mod pen;
+mod recent;
 mod snap;
 mod style_panel;
 mod styles_ui;
@@ -57,7 +59,10 @@ fn main() {
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             |window, cx| {
                 let view = cx.new(|cx| {
-                    let mut e = Editor::new(path, cx);
+                    let mut e = Editor::new(path.clone(), cx);
+                    if let Some(p) = path.as_deref().filter(|p| p.exists()) {
+                        e.remember_file(p);
+                    }
                     e.recover_if_pending(cx);
                     e.start_recovery_timer(cx);
                     e

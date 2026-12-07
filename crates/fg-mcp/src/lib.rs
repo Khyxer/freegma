@@ -52,6 +52,13 @@ impl Headless {
 
 impl Backend for Headless {
     fn execute(&self, cmd: Command, author: &str) -> Result<Response, String> {
+        // Every change is already on disk; `save` just writes to another path if asked.
+        if let Command::Save(p) = &cmd {
+            let engine = self.engine.lock().map_err(|_| "engine poisoned".to_string())?;
+            let path = p.path.as_deref().map_or(self.path.clone(), PathBuf::from);
+            fg_api::save_document(engine.document(), &path).map_err(|e| format!("couldn't save {}: {e}", path.display()))?;
+            return Ok(Response::Json(serde_json::json!({"saved": path.display().to_string()})));
+        }
         let mut engine = self.engine.lock().map_err(|_| "engine poisoned".to_string())?;
         let before = engine.document().version();
         let r = engine.execute(cmd, author).map_err(|e| e.to_string())?;
@@ -416,6 +423,11 @@ impl FreegmaServer {
     #[tool(description = "Redo your last undone change.")]
     async fn redo(&self, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::Redo(Empty {}), &peer).await
+    }
+
+    #[tool(description = "Save the document to its .fgm file (or to `path`).")]
+    async fn save(&self, p: Parameters<SaveParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::Save(p.0), &peer).await
     }
 
     #[tool(description = "Render a node or page to a PNG image so you can see the result.")]

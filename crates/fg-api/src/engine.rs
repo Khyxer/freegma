@@ -149,6 +149,7 @@ impl Engine {
             Command::Undo(_) => return self.undo_redo(author, true),
             Command::Redo(_) => return self.undo_redo(author, false),
             Command::Render(p) => return self.render(p),
+            Command::Save(p) => return self.save(p),
             _ => {}
         }
         let mutation = cmd.is_mutation();
@@ -248,6 +249,16 @@ impl Engine {
                 t.label
             ))),
         }
+    }
+
+    /// Writes the document to `path` (the engine has no file of its own: hosts
+    /// that do, like the app and the headless server, answer `save` themselves).
+    fn save(&self, p: SaveParams) -> Result<Response, ApiError> {
+        let Some(path) = p.path else {
+            return Err(ApiError::Invalid("this document has no file yet: pass a \"path\" to save to".into()));
+        };
+        save_document(&self.doc, std::path::Path::new(&path)).map_err(|e| ApiError::Invalid(format!("couldn't save {path}: {e}")))?;
+        Ok(Response::Json(json!({"saved": path})))
     }
 
     fn render(&self, p: RenderParams) -> Result<Response, ApiError> {
@@ -395,6 +406,15 @@ fn text_patch(old: &fg_model::Props, patch: &mut PropsPatch) {
 }
 
 /// Copies a subtree as new nodes under `parent` at `index`; returns the new root id.
+/// Writes `doc` as a .fgm file: next to the target first, then renamed over it,
+/// so a crash never leaves a broken file.
+pub fn save_document(doc: &Document, path: &std::path::Path) -> std::io::Result<()> {
+    let tmp = path.with_extension("fgm.saving");
+    std::fs::write(&tmp, doc.to_bytes()).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        std::fs::remove_file(&tmp).ok();
+    })
+}
+
 fn copy_subtree(tx: &mut Tx, src: NodeId, parent: NodeId, index: usize, offset: (f64, f64)) -> Result<NodeId, ApiError> {
     let n = tx.doc.node(src)?.clone();
     let id = tx.doc.alloc_id();
@@ -1589,7 +1609,16 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 let n = tx.doc.node(src)?;
                 let parent = n.parent.ok_or(fg_model::DocumentError::Root)?;
                 if n.kind == NodeKind::Page {
-                    return Err(ApiError::Invalid("pages can't be duplicated yet".into()));
+                    // The copy goes right after the page and becomes the current one.
+                    // Instances keep pointing at the original main components.
+                    let index = tx.doc.pages().iter().position(|c| *c == src).expect("page listed") + 1;
+                    let id = copy_subtree(tx, src, parent, index, (0.0, 0.0))?;
+                    let name = format!("{} copy", tx.doc.node(src)?.props.name);
+                    tx.apply(Op::Set { id, patch: Box::new(PropsPatch { name: Some(name), ..Default::default() }) })?;
+                    *tx.current_page = id;
+                    tx.selection.clear();
+                    out.push(json!({"id": id.to_string(), "source": src.to_string()}));
+                    continue;
                 }
                 let index = tx.doc.node(parent)?.children.iter().position(|c| *c == src).expect("child") + 1;
                 let id = copy_subtree(tx, src, parent, index, offset)?;
@@ -2030,7 +2059,7 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
         Command::Batch(b) => {
             let mut results = vec![];
             for c in b.commands {
-                if matches!(c, Command::Undo(_) | Command::Redo(_) | Command::Render(_)) {
+                if matches!(c, Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_)) {
                     return Err(ApiError::Invalid(format!("{} can't be used inside a batch", c.name())));
                 }
                 let name = c.name();
@@ -2038,6 +2067,6 @@ pub(crate) fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             }
             json!({"results": results})
         }
-        Command::Undo(_) | Command::Redo(_) | Command::Render(_) => unreachable!("handled by Engine::execute"),
+        Command::Undo(_) | Command::Redo(_) | Command::Render(_) | Command::Save(_) => unreachable!("handled by Engine::execute"),
     })
 }
