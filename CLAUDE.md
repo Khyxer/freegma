@@ -189,22 +189,56 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Pendiente (orden propuesto):
-0. Hacia "uso diario real" (prioridad del usuario, ver "Camino a 100 %" abajo).
-1. Que la pluma continúe un path abierto existente (desde un extremo en modo edición) y
-   selección múltiple de puntos (Shift+clic, marquesina) en la edición de vectores.
-2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
-3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
-4. Constraints, layout grids, reglas; auto layout wrap y min/max.
-5. Prototipado; multiplayer y servidor; versión web.
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~60 %**
+(estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
-Camino a 100 % (diseño funcional de uso diario, sin prototipado ni multiplayer), en orden:
-- Pendiente menor de lo básico: duplicar páginas, reordenar páginas arrastrando, selección por
-  rango con Shift en el panel de capas, teclado en el panel (flechas), multi-ventana/recientes.
-- Texto: selector de fuentes del sistema, estilos mixtos dentro de un texto, decoración/caso.
-- Estilos y variables; constraints; layout grids y reglas; auto layout wrap y min/max.
-- Export SVG/PDF y "export settings" guardados en el nodo (como Figma); import SVG (pegar SVG).
-- Edición de vectores: varios puntos, pluma que continúa paths.
+| Área (peso) | Estado |
+|---|---|
+| Canvas, navegación, selección, snapping (10) | ~85 % |
+| Componentes y variantes (10) | ~85 % |
+| Formas, vectores, pluma, booleanas, máscaras (10) | ~80 % |
+| Rellenos, gradientes, efectos, imágenes (10) | ~80 % |
+| Panel de capas y páginas (8) | ~80 % (falta duplicar/reordenar páginas, Shift+rango, teclado) |
+| Auto layout (8) | ~70 % (falta wrap, min/max) |
+| Alinear, radios por esquina, constraints (8) | ~65 % (faltan constraints) |
+| Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
+| Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
+| Texto (10) | ~40 % (solo Inter, un estilo por capa) |
+| Estilos y variables (10) | 0 % |
+| Grids, reglas y guías (4) | 0 % |
+
+**Próxima sesión: empezar aquí.**
+1. Pedir al usuario la prueba a mano del punto 1 (sin verificar en pantalla): arrastrar capas en el
+   panel (encima/dentro/debajo y sobre una página), menú de clic derecho (canvas, capas, páginas),
+   barra de alinear/distribuir, renombrar (doble clic, Ctrl+R), radios por esquina, diálogos de
+   abrir/guardar/exportar. Corregir lo que falle antes de seguir.
+2. Luego, el punto 2 de la hoja de ruta: **texto en serio**. Estado actual: un solo estilo por capa
+   TEXT (`font_family`, `font_size`, `font_weight`, `line_height`, `letter_spacing`, `text_align`,
+   `text_auto_resize`); Parley renderiza (`fg-render/src/text.rs`) con Inter incluida, registrada
+   en la `Collection` de fontique (hay un test que exige que se resuelva Inter y no una del
+   sistema); edición en el canvas en `fg-app/src/text_edit.rs`. Plan propuesto (decidir con el
+   usuario al empezar):
+   - Fuentes del sistema: activar las fuentes del sistema en fontique, listar familias y pesos/
+     estilos disponibles, selector con búsqueda en el panel (reutilizar `dropdown`), aviso de
+     fuente que falta y comando `list_fonts` para agentes. Cuidado: el render de workers y el
+     export deben resolver las mismas fuentes.
+   - Estilos mixtos (como `getStyledTextSegments`/`setRange*` de Figma): `characters` + runs de
+     estilo por rango sobre el texto (decidir unidades: Figma usa UTF-16; nosotros probablemente
+     índices de char o bytes con conversión en la API). Los runs deben ajustarse al insertar/borrar
+     en `text_edit.rs`, entrar en el formato `.fgm`, en `get_tree` (compacto) y en undo; el panel
+     muestra "Mixed" como ya hace con los radios.
+   - Después: `text_decoration`, `text_case`, `paragraph_spacing`, listas.
+
+Hoja de ruta a 100 % (en orden):
+1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendientes menores:
+   duplicar páginas, reordenar páginas arrastrando, selección por rango con Shift y teclado en el
+   panel de capas, autoscroll al arrastrar, multi-ventana/archivos recientes.
+2. Texto: fuentes del sistema, estilos mixtos, decoración/caso.
+3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
+4. Constraints, layout grids, reglas; auto layout wrap y min/max.
+5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
+6. Edición de vectores: varios puntos, pluma que continúa paths abiertos.
+Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
