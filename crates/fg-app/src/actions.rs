@@ -44,6 +44,7 @@ pub(crate) enum Action {
     ZoomToFit,
     ZoomToSelection,
     Zoom100,
+    ToggleLayoutGrids,
     ZoomIn,
     ZoomOut,
     New,
@@ -71,7 +72,7 @@ const fn k(ctrl: bool, shift: bool, alt: bool, key: &'static str) -> Option<Keys
 
 impl Action {
     /// Actions without parameters (the ones a key can trigger).
-    pub const ALL: [Action; 43] = [
+    pub const ALL: [Action; 44] = [
         Action::Undo,
         Action::Redo,
         Action::Copy,
@@ -107,6 +108,7 @@ impl Action {
         Action::ZoomToFit,
         Action::ZoomToSelection,
         Action::Zoom100,
+        Action::ToggleLayoutGrids,
         Action::ZoomIn,
         Action::ZoomOut,
         Action::New,
@@ -154,6 +156,7 @@ impl Action {
             Action::ZoomToFit => "Zoom to fit",
             Action::ZoomToSelection => "Zoom to selection",
             Action::Zoom100 => "Zoom to 100%",
+            Action::ToggleLayoutGrids => "Show layout grids",
             Action::ZoomIn => "Zoom in",
             Action::ZoomOut => "Zoom out",
             Action::New => "New file",
@@ -206,6 +209,7 @@ impl Action {
             Action::ZoomToFit => k(false, true, false, "1"),
             Action::ZoomToSelection => k(false, true, false, "2"),
             Action::Zoom100 => k(false, true, false, "0"),
+            Action::ToggleLayoutGrids => k(true, true, false, "4"),
             Action::ZoomIn => k(true, false, false, "="),
             Action::ZoomOut => k(true, false, false, "-"),
             Action::New => k(true, false, false, "n"),
@@ -384,6 +388,10 @@ impl Editor {
             Action::DistributeV => distribute(self, "VERTICAL", cx),
             Action::ZoomToFit => self.fit_page(),
             Action::ZoomToSelection => self.fit(),
+            Action::ToggleLayoutGrids => {
+                self.show_grids = !self.show_grids;
+                self.set_status(if self.show_grids { "Layout grids shown".into() } else { "Layout grids hidden".into() });
+            }
             Action::Zoom100 => {
                 let mut c = self.camera.get();
                 let b = self.canvas_bounds.get();

@@ -86,6 +86,10 @@ pub struct Editor {
     pub(crate) corners_expanded: bool,
     /// The variables table is open, showing this collection.
     pub(crate) variables_open: bool,
+    /// Layout grids are drawn (Ctrl+Shift+4).
+    pub(crate) show_grids: bool,
+    /// Property chosen in the Variables section, waiting for a variable.
+    pub(crate) binding_field: Option<String>,
     pub(crate) variables_collection: Option<NodeId>,
     /// Open right-click menu.
     pub(crate) context_menu: Option<crate::context_menu::ContextMenu>,
@@ -179,6 +183,8 @@ impl Editor {
             context_menu: None,
             corners_expanded: false,
             variables_open: false,
+            show_grids: true,
+            binding_field: None,
             variables_collection: None,
             layer_drop: None,
             recovery_version: None,
@@ -1607,6 +1613,15 @@ impl Editor {
         let guides = self.guides.clone();
         let engine = self.engine.clone();
         let camera = self.camera.get();
+        let grids = if self.show_grids {
+            let b = self.canvas_bounds.get();
+            let (x0, y0) = camera.screen_to_page(0.0, 0.0);
+            let (x1, y1) = camera.screen_to_page(f32::from(b.size.width) as f64, f32::from(b.size.height) as f64);
+            let e = engine.borrow();
+            crate::layout_ui::grid_quads(e.document(), e.current_page(), kurbo::Rect::new(x0, y0, x1, y1))
+        } else {
+            vec![]
+        };
         let tiles = self.tiles.clone();
         let canvas_bounds = self.canvas_bounds.clone();
         let text_edit = self.text_edit.as_ref().map(|(e, _)| e.clone());
@@ -1629,6 +1644,7 @@ impl Editor {
                     let bg = fg_api::page_background(doc, page);
                     canvas::paint_document(&mut tiles.borrow_mut(), doc, page, bg, &camera, bounds, window)
                 };
+                crate::layout_ui::paint_grids(&grids, &camera, bounds, window);
                 canvas::paint_overlays(&overlays, &camera, bounds, window, cx);
                 canvas::paint_frame_labels(&labels, &camera, bounds, window, cx);
                 canvas::paint_guides(&guides, &camera, bounds, window);
@@ -1762,6 +1778,9 @@ impl Editor {
         if key.starts_with("paint:") || key.starts_with("effect:") {
             return self.apply_style_field(key, value, cx);
         }
+        if key.starts_with("grid:") {
+            return self.apply_grid_field(key, value, cx);
+        }
         if ["style:", "var:", "coll:", "mode:"].iter().any(|p| key.starts_with(p)) {
             return self.apply_asset_field(key, value, cx);
         }
@@ -1800,7 +1819,17 @@ impl Editor {
                     }
                     return;
                 }
-                "x" | "y" | "rotation" | "stroke_weight" | "item_spacing" | "paragraph_indent" => match num() {
+                "min_width" | "max_width" | "min_height" | "max_height" => {
+                    u[prop] = if value.is_empty() || value == "–" || value == "-" || value.eq_ignore_ascii_case("none") {
+                        Value::Null
+                    } else {
+                        match num() {
+                            Some(v) if v >= 0.0 => v.into(),
+                            _ => return self.set_status(format!("'{value}' is not a size")),
+                        }
+                    }
+                }
+                "x" | "y" | "rotation" | "stroke_weight" | "item_spacing" | "counter_axis_spacing" | "paragraph_indent" => match num() {
                     Some(v) => u[prop] = v.into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },

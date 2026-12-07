@@ -21,6 +21,7 @@ mod file_ops;
 mod font_picker;
 mod image_import;
 mod layers;
+mod layout_ui;
 mod live;
 mod panels;
 mod pen;

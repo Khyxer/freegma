@@ -124,6 +124,39 @@ fn value_text(doc: &fg_model::Document, v: &Value) -> String {
     }
 }
 
+/// Properties of `n` a variable can drive, with the variable type they take.
+fn bindable_fields(n: &Node) -> Vec<(&'static str, VariableType)> {
+    use VariableType::*;
+    let mut v = vec![("width", Float), ("height", Float), ("opacity", Float), ("visible", Boolean), ("fills.0", Color)];
+    if !matches!(n.kind, NodeKind::Group) {
+        v.extend([("strokes.0", Color), ("stroke_weight", Float)]);
+    }
+    if n.kind.is_frame_like() || n.kind == NodeKind::Rectangle {
+        v.push(("corner_radius", Float));
+    }
+    if n.kind.is_frame_like() && n.props.layout_mode != fg_model::LayoutMode::None {
+        v.extend([("item_spacing", Float), ("padding_left", Float), ("padding_right", Float), ("padding_top", Float), ("padding_bottom", Float), ("counter_axis_spacing", Float)]);
+    }
+    if n.kind == NodeKind::Text {
+        v.extend([("characters", String), ("font_family", String), ("font_size", Float), ("font_weight", Float), ("letter_spacing", Float), ("line_height", Float), ("paragraph_spacing", Float)]);
+    }
+    v.retain(|(k, _)| !n.props.bound_variables.contains_key(*k));
+    v
+}
+
+fn field_label(key: &str) -> String {
+    match key {
+        "fills.0" => "Fill".into(),
+        "strokes.0" => "Stroke".into(),
+        "characters" => "Text".into(),
+        k => {
+            let s = k.replace('_', " ");
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
 impl Editor {
     fn assets_list(&self) -> Vec<(NodeId, Asset)> {
         self.engine.borrow().document().assets().into_iter().map(|(id, a)| (id, a.clone())).collect()
@@ -619,6 +652,79 @@ impl Editor {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Variables bound to the layer's properties, and a two-step "+" to bind
+    /// one: pick the property, then a variable of a matching type.
+    pub(crate) fn bindings_section(&mut self, n: &Node, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let assets = self.assets_list();
+        let vars: Vec<(NodeId, String, VariableType)> = assets
+            .iter()
+            .filter_map(|(id, a)| match a {
+                Asset::Variable(v) => Some((*id, v.name.clone(), v.resolved_type)),
+                _ => None,
+            })
+            .collect();
+        if vars.is_empty() && n.props.bound_variables.is_empty() {
+            return None;
+        }
+        let id = n.id;
+        let fields: Vec<(&'static str, VariableType)> = bindable_fields(n);
+        let mut s = section();
+        let pending = self.binding_field.clone().filter(|f| fields.iter().any(|(k, _)| k == f));
+        let add = {
+            let options: Vec<SharedString> = fields.iter().map(|(k, _)| SharedString::from(field_label(k))).collect();
+            let keys: Vec<&'static str> = fields.iter().map(|(k, _)| *k).collect();
+            self.dropdown("bind-field", icon_trigger(ICON_VARIABLE), options, None, move |this, i, cx| {
+                this.binding_field = keys.get(i).map(|k| k.to_string());
+                this.open_menu = Some("bind-var".into());
+                cx.notify();
+            }, cx)
+        };
+        s = s.child(header("Variables").child(add));
+        if let Some(field) = pending {
+            let t = fields.iter().find(|(k, _)| *k == field).map(|(_, t)| *t).expect("filtered");
+            let matching: Vec<(NodeId, String)> = vars.iter().filter(|(_, _, vt)| *vt == t).map(|(i, n, _)| (*i, n.clone())).collect();
+            let options: Vec<SharedString> = matching.iter().map(|(_, n)| SharedString::from(n.clone())).collect();
+            let label = if matching.is_empty() { format!("No {} variables", type_label(t).to_lowercase()) } else { "Choose variable…".into() };
+            let trigger = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(3.))
+                .bg(rgb(BG_FIELD))
+                .child(div().text_color(rgb(TEXT_MUTED)).child(label))
+                .child(div().text_color(rgb(TEXT_MUTED)).child("▾"));
+            let f = field.clone();
+            let dd = self.dropdown("bind-var", trigger, options, None, move |this, i, cx| {
+                if let Some((vid, _)) = matching.get(i) {
+                    this.run(json!({"command": "bind_variable", "ids": [id.to_string()], "field": f, "variable": vid.to_string()}), cx);
+                }
+                this.binding_field = None;
+            }, cx);
+            s = s.child(div().flex().items_center().gap(px(8.)).child(div().w(px(80.)).flex_none().text_color(rgb(TEXT)).child(field_label(&field))).child(dd.flex_1()));
+        }
+        for (field, var) in n.props.bound_variables.clone() {
+            let name = self.asset_name(var).unwrap_or_else(|| "?".into());
+            let f = field.clone();
+            let detach = svg_button(format!("unbind-{field}"), ICON_DETACH)
+                .tooltip(|_, cx| cx.new(|_| Tooltip("Detach variable".into())).into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.run(json!({"command": "bind_variable", "ids": [id.to_string()], "field": f, "variable": null}), cx);
+                }));
+            s = s.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(80.)).flex_none().text_color(rgb(TEXT_MUTED)).child(field_label(&field)))
+                    .child(variable_pill(&name).flex_1())
+                    .child(detach),
+            );
+        }
+        Some(s)
     }
 
     /// Whether `n` can choose variable modes (frames, components, instances, pages).

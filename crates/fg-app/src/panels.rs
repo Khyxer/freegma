@@ -424,6 +424,9 @@ impl Editor {
                 s = s.child(div().flex().items_center().gap(px(4.)).child(div().w(px(14.)).text_color(rgb(TEXT_MUTED)).child(axis)).child(row));
             }
         }
+        for row in self.auto_layout_extras(n, auto, parent_auto, window, cx) {
+            s = s.child(row);
+        }
         s
     }
 
@@ -515,6 +518,8 @@ impl Editor {
                 panel = panel.child(self.component_section(n, cx));
                 panel = panel.child(self.component_properties_section(n, window, cx));
                 panel = panel.child(self.auto_layout_section(n, window, cx));
+                panel = panel.children(self.constraints_section(n, cx));
+                panel = panel.children(self.layout_grids_section(n, window, cx));
                 if Self::can_set_modes(n) {
                     panel = panel.children(self.modes_section(n, cx));
                 }
@@ -614,6 +619,7 @@ impl Editor {
                     panel = panel.child(self.paints_section("Stroke", "strokes", n, window, cx));
                 }
                 panel = panel.child(self.effects_section(n, window, cx));
+                panel = panel.children(self.bindings_section(n, cx));
             }
             many => {
                 let all_components = many.iter().all(|n| n.kind == NodeKind::Component);
