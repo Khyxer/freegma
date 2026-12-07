@@ -41,6 +41,9 @@ pub struct TextStyle {
     pub italic: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f64>,
+    /// Pixels; `null` = automatic (unset = the layer's value).
+    #[serde(default, deserialize_with = "present_option", skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<Option<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_decoration: Option<TextDecoration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,10 +52,15 @@ pub struct TextStyle {
     pub fills: Option<Vec<Paint>>,
 }
 
+/// A present field (even `null`) is `Some`: `null` line height = automatic.
+fn present_option<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
+    Option::<f64>::deserialize(d).map(Some)
+}
+
 /// Visits each field of a [`TextStyle`] together with the matching layer property.
 macro_rules! style_fields {
     ($m:ident) => {
-        $m!(font_family, font_size, font_weight, italic, letter_spacing, text_decoration, text_case, fills)
+        $m!(font_family, font_size, font_weight, italic, letter_spacing, line_height, text_decoration, text_case, fills)
     };
 }
 
@@ -125,6 +133,7 @@ fn style_properties() -> serde_json::Value {
         "font_weight": {"type": "integer"},
         "italic": {"type": "boolean"},
         "letter_spacing": {"type": "number"},
+        "line_height": {"type": ["number", "null"]},
         "text_decoration": {"enum": ["NONE", "UNDERLINE", "STRIKETHROUGH"]},
         "text_case": {"enum": ["ORIGINAL", "UPPER", "LOWER", "TITLE"]},
         "fills": {"type": "array", "description": "Paints, like a layer's fills, e.g. [\"#FF0000\"]"}

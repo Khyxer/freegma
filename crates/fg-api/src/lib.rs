@@ -853,4 +853,17 @@ mod tests {
         assert_eq!(bx(&e, &g).2, 200.0);
         assert_eq!(bx(&e, "1:3").0, 100.0);
     }
+
+    #[test]
+    fn line_height_per_range_and_auto() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "TEXT", "characters": "one\ntwo"}]})).unwrap();
+        let id = r["created"][0]["id"].as_str().unwrap().to_string();
+        let h0 = node_props(&e, &id).height;
+        exec(&mut e, json!({"command": "set_text_style", "ids": [id], "start": 4, "end": 7, "style": {"line_height": 60}})).unwrap();
+        assert_eq!(node_props(&e, &id).height, h0 / 2.0 + 60.0);
+        exec(&mut e, json!({"command": "set_text_style", "ids": [id], "style": {"line_height": null}})).unwrap();
+        let p = node_props(&e, &id);
+        assert_eq!((p.height, p.line_height, p.text_style_ranges.len()), (h0, None, 0));
+    }
 }

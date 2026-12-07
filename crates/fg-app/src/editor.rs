@@ -2167,14 +2167,17 @@ impl Editor {
                     None => return self.set_status(format!("'{value}' is not a weight")),
                 },
                 "line_height" => {
-                    u["line_height"] = if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+                    // Text style: goes to the selected characters while editing text.
+                    let v = if value.is_empty() || value.eq_ignore_ascii_case("auto") {
                         Value::Null
                     } else {
                         match num() {
-                            Some(v) => v.into(),
-                            None => return self.set_status(format!("'{value}' is not a line height")),
+                            Some(v) if v > 0.0 => v.into(),
+                            _ => return self.set_status(format!("'{value}' is not a line height")),
                         }
-                    }
+                    };
+                    self.apply_text_style(json!({"line_height": v}), cx);
+                    return;
                 }
                 _ => return,
             }

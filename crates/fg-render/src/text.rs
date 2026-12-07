@@ -170,6 +170,12 @@ pub fn layout(p: &Props) -> TextLayout {
             if let Some(v) = st.letter_spacing {
                 b.push(StyleProperty::LetterSpacing(v as f32), range.clone());
             }
+            if let Some(v) = st.line_height {
+                b.push(StyleProperty::LineHeight(match v {
+                    Some(h) => LineHeight::Absolute(h as f32),
+                    None => LineHeight::MetricsRelative(1.0),
+                }), range.clone());
+            }
             if let Some(d) = st.text_decoration {
                 decoration(&mut b, d, Some(range.clone()));
             }

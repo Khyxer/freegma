@@ -548,7 +548,7 @@ impl Editor {
                     let family = self.font_family_picker(st.font_family.clone(), window, cx);
                     let style = self.font_style_dropdown(st.font_family.as_deref(), cx);
                     let size = self.field("font_size", mixed(st.font_size.map(fmt)), window, cx);
-                    let lh = self.field("line_height", p.line_height.map_or("Auto".into(), fmt), window, cx);
+                    let lh = self.field("line_height", mixed(st.line_height.map(|h| h.map_or("Auto".into(), fmt))), window, cx);
                     let ls = self.field("letter_spacing", mixed(st.letter_spacing.map(fmt)), window, cx);
                     let ps = self.field("paragraph_spacing", fmt(p.paragraph_spacing), window, cx);
                     let pi = self.field("paragraph_indent", fmt(p.paragraph_indent), window, cx);

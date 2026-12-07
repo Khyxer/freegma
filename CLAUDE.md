@@ -266,7 +266,7 @@ Hecho:
   pellizco del touchpad (corregido tras la prueba a mano del 2026-12-07);
 - texto: fuentes del sistema (`list_fonts`, selector con búsqueda, desplegable de estilo con los
   pesos disponibles + cursiva, aviso de fuente que falta), `italic`, `text_decoration`, `text_case`,
-  estilos mixtos por rango (`set_text_style`, `text_style_ranges`), panel que aplica a la selección
+  estilos mixtos por rango (`set_text_style`, `text_style_ranges`, también `line_height`: null = auto), panel que aplica a la selección
   dentro del texto (fuente, estilo, tamaño, espaciado, decoración, caso y relleno) y Ctrl+B/I/U y
   Ctrl+Shift+X al editar (sin selección dejan un estilo pendiente para lo que se escriba); las capas
   de texto se nombran por su contenido; `paragraph_spacing` y `paragraph_indent` (panel: ¶ y ⇥);
@@ -287,7 +287,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Alinear, radios por esquina, constraints (8) | ~85 % (falta prueba a mano; constraints sin indicador en el canvas) |
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
-| Texto (10) | ~78 % (faltan listas, line_height por rango) |
+| Texto (10) | ~82 % (faltan listas) |
 | Estilos y variables (10) | ~90 % (falta prueba a mano; estilos de pintura sin variables, sin scopes) |
 | Grids, reglas y guías (4) | ~90 % (falta prueba a mano; guías solo de página, no de frame) |
 
@@ -330,7 +330,7 @@ Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web
 
 Deuda conocida:
 - Texto: sin listas (Parley tiene una sola sangría por layout; harían falta layouts por párrafo o
-  cajas en línea); `line_height` no se puede variar por rango; el relleno degradado de un rango
+  cajas en línea); el relleno degradado de un rango
   se calcula sobre el box entero de la capa; `text_case` no cambia caracteres cuya mayúscula ocupa
   otro largo en bytes (p. ej. ß); el escaneo de fuentes tarda ~1 s (en segundo plano en la app,
   pero el primer `get_tree` headless lo paga); los documentos con fuentes del sistema se ven con la
