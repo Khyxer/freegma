@@ -13,6 +13,7 @@
 mod assets;
 mod canvas;
 mod editor;
+mod image_import;
 mod live;
 mod panels;
 mod snap;

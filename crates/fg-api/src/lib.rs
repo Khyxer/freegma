@@ -50,6 +50,7 @@ Model
 - x/y are relative to the parent, in pixels; y grows downward. rotation is in degrees, clockwise.
 - Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
 - Gradients: {"type":"GRADIENT_LINEAR","gradient_stops":[{"position":0,"color":"#FF3366"},{"position":1,"color":"#3366FF"}]} goes left to right; also GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND. "gradient_transform" changes the direction, e.g. top to bottom: [[0,1,0],[-1,0,1]].
+- Images: create_image places a PNG/JPEG/WebP/GIF (absolute "path" or base64 "data") as a rectangle with an IMAGE fill. For an image fill on an existing layer, add_image returns an image_hash: {"type":"IMAGE","image_hash":"…","scale_mode":"FILL"} (FILL, FIT, CROP, TILE).
 - "effects": DROP_SHADOW / INNER_SHADOW ({"color":"#00000040","offset":{"x":0,"y":4},"radius":8,"spread":0}), LAYER_BLUR ({"radius":4}). "blend_mode" uses Figma's names (MULTIPLY, SCREEN, OVERLAY…).
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 
@@ -110,6 +111,31 @@ mod tests {
         assert_eq!(e.document().len(), 2);
         exec(&mut e, json!({"command": "redo"})).unwrap();
         assert_eq!(e.document().len(), 4);
+    }
+
+    #[test]
+    fn images_create_validate_undo_save() {
+        use base64::Engine as _;
+        let mut e = Engine::new(Document::new(1));
+        let data = base64::engine::general_purpose::STANDARD.encode(fg_model::sample_png());
+        let r = exec(&mut e, json!({"command": "create_image", "data": format!("data:image/png;base64,{data}"), "width": 100})).unwrap();
+        assert_eq!((r["width"].as_f64(), r["height"].as_f64()), (Some(100.0), Some(50.0)), "keeps proportions");
+        let hash = r["image_hash"].as_str().unwrap().to_string();
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        assert!(tree.as_str().unwrap().contains(&format!("fills=[IMAGE({hash} FILL)]")), "{tree}");
+
+        let err = exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "fills": [{"type": "IMAGE", "image_hash": "deadbeef"}]}]})).unwrap_err();
+        assert!(err.to_string().contains("unknown image_hash"), "{err}");
+        let err = exec(&mut e, json!({"command": "add_image", "path": "/x.png", "data": "AAAA"})).unwrap_err();
+        assert!(err.to_string().contains("exactly one"), "{err}");
+
+        // Undo removes the layer; the image stays available for redo.
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert!(e.document().get("1:2".parse().unwrap()).is_none());
+        exec(&mut e, json!({"command": "redo"})).unwrap();
+        let back = Document::from_bytes(&e.document().to_bytes(), 1).unwrap();
+        assert!(back.image(&hash).is_some());
+        assert_eq!(back.to_json(), e.document().to_json());
     }
 
     #[test]

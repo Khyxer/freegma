@@ -32,7 +32,7 @@ impl Headless {
         // file's id sequence. Multiplayer will hand out distinct client ids.
         let client = 1;
         let doc = if path.exists() {
-            Document::from_json(&std::fs::read_to_string(path)?, client)?
+            Document::from_bytes(&std::fs::read(path)?, client)?
         } else {
             Document::new(client)
         };
@@ -45,7 +45,7 @@ impl Headless {
 
     fn save(&self, engine: &Engine) -> std::io::Result<()> {
         let tmp = self.path.with_extension("fgm.tmp");
-        std::fs::write(&tmp, engine.document().to_json())?;
+        std::fs::write(&tmp, engine.document().to_bytes())?;
         std::fs::rename(tmp, &self.path)
     }
 }
@@ -246,6 +246,18 @@ impl FreegmaServer {
         or INSTANCE_SWAP (a nested instance's component). Put them on the COMPONENT_SET for variants.")]
     async fn add_component_property(&self, p: Parameters<AddComponentPropertyParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::AddComponentProperty(p.0), &peer).await
+    }
+
+    #[tool(description = "Place an image (PNG, JPEG, WebP, GIF) as a new rectangle with an image fill, at its natural size \
+        unless width/height are given. Takes an absolute file path or base64 data.")]
+    async fn create_image(&self, p: Parameters<CreateImageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::CreateImage(p.0), &peer).await
+    }
+
+    #[tool(description = "Add an image to the document without placing it; returns its image_hash for IMAGE paints \
+        ({\"type\":\"IMAGE\",\"image_hash\":\"...\",\"scale_mode\":\"FILL\"}).")]
+    async fn add_image(&self, p: Parameters<AddImageParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::AddImage(p.0), &peer).await
     }
 
     #[tool(description = "Remove a component property definition.")]

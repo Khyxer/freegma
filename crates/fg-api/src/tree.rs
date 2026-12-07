@@ -164,6 +164,16 @@ fn compact_typed(o: &Map<String, Value>) -> Option<String> {
             fmt_num(off["y"].as_f64()?)
         ));
     }
+    if let Some(h) = o.get("image_hash").and_then(Value::as_str) {
+        parts.push(h.to_string());
+        parts.push(o.get("scale_mode").and_then(Value::as_str).unwrap_or("FILL").to_string());
+        if let Some(t) = o.get("image_transform") {
+            parts.push(format!("transform={}", compact(t)));
+        }
+        if let Some(f) = num("scaling_factor") {
+            parts.push(format!("scaling_factor={}", fmt_num(f)));
+        }
+    }
     if let Some(r) = num("radius") {
         parts.push(format!("r={}", fmt_num(r)));
     }

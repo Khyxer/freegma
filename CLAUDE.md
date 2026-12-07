@@ -45,7 +45,11 @@ crates/
   Los workers despiertan la UI por un canal (no hay bucles de frames). GPUI solo dibuja los
   paneles: en Linux no admite incrustar texturas GPU externas.
 - **IDs** `client:seq` ("1:23"); por ahora todas las sesiones usan client 1 (un solo escritor).
-- **Formato `.fgm`:** JSON con nodos en pre-orden, solo propiedades distintas del default.
+- **Formato `.fgm`:** JSON con nodos en pre-orden, solo propiedades distintas del default. Si el
+  documento usa imágenes, es un zip con `document.json` + `images/<sha1>.<ext>` (solo las usadas).
+- **Imágenes:** almacén direccionado por SHA-1 dentro de `Document` (no se borra al editar, para
+  que undo funcione). `Paint::Image` como el `ImagePaint` de Figma. fg-render las decodifica una
+  vez en una caché global con mipmaps (`fg-render/src/images.rs`).
 - **Propiedades:** se definen una vez en el macro `props!` (`fg-model/src/props.rs`), que genera
   `Props`, `PropsPatch` (con inverso) y el JSON schema (los doc comments son las descripciones
   que ven los agentes). Para agregar una propiedad: añadirla ahí y, si aplica solo a ciertos
@@ -107,15 +111,16 @@ Hecho:
 - componentes, instancias, variantes y propiedades de componente;
 - panel de assets;
 - gradientes (lineal, radial, angular, diamante; `gradient_transform` como Figma), efectos
-  (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns.
+  (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns;
+- imágenes: `.fgm` zip, fills de imagen (FILL/FIT/CROP/TILE), `create_image`/`add_image`,
+  arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
 
 Pendiente (orden propuesto):
-1. Imágenes: `.fgm` como zip con `assets/`, fills de imagen, import (arrastrar archivos).
-2. Herramienta pluma y vectores (redes vectoriales), booleanas, máscaras.
-3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
-4. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
-5. Constraints, layout grids, reglas; auto layout wrap y min/max.
-6. Prototipado; multiplayer y servidor; versión web.
+1. Herramienta pluma y vectores (redes vectoriales), booleanas, máscaras.
+2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
+3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
+4. Constraints, layout grids, reglas; auto layout wrap y min/max.
+5. Prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
@@ -129,3 +134,7 @@ Deuda conocida:
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
 - Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
+- Imágenes: falta editar el recorte (CROP) sobre el canvas; la primera decodificación de una
+  imagen grande puede bloquear el hilo de UI si le toca un tile síncrono (precalentar en
+  segundo plano); copiar y pegar entre documentos no lleva las imágenes; `fg exec add_image`
+  suelto no persiste (las imágenes sin usar no se guardan): usar `create_image` o `batch`.

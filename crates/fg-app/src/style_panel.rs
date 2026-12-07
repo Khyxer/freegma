@@ -11,12 +11,20 @@ use serde_json::json;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const PAINT_TYPES: [(&str, &str); 5] = [
+const PAINT_TYPES: [(&str, &str); 6] = [
     ("SOLID", "Solid"),
     ("GRADIENT_LINEAR", "Linear"),
     ("GRADIENT_RADIAL", "Radial"),
     ("GRADIENT_ANGULAR", "Angular"),
     ("GRADIENT_DIAMOND", "Diamond"),
+    ("IMAGE", "Image…"),
+];
+
+const SCALE_MODES: [(fg_model::ScaleMode, &str); 4] = [
+    (fg_model::ScaleMode::Fill, "Fill"),
+    (fg_model::ScaleMode::Fit, "Fit"),
+    (fg_model::ScaleMode::Crop, "Crop"),
+    (fg_model::ScaleMode::Tile, "Tile"),
 ];
 
 const EFFECT_TYPES: [(&str, &str); 4] = [
@@ -87,6 +95,9 @@ fn swatch(paint: &Paint, size: f32) -> gpui::Div {
                 linear_color_stop(crate::canvas::to_rgba(last.color), 1.),
             ))
         }
+        _ if paint.image().is_some() => chip.bg(rgb(0x5a5a5a)).flex().items_center().justify_center().child(
+            svg().size(px(size - 4.)).data(crate::tools::ICON_IMAGE.as_bytes()).text_color(rgb(TEXT)),
+        ),
         _ => chip.bg(crate::canvas::to_rgba(paint.primary_color())),
     }
 }
@@ -351,6 +362,9 @@ impl Editor {
             let type_index = PAINT_TYPES.iter().position(|(t, _)| *t == paint.type_name());
             let options = PAINT_TYPES.iter().map(|(_, l)| SharedString::from(*l)).collect();
             let chip = self.dropdown(&format!("ptype-{key}-{i}"), swatch(paint, 16.).cursor_pointer(), options, type_index, move |this, t, cx| {
+                if PAINT_TYPES[t].0 == "IMAGE" {
+                    return this.pick_image_paint(id, key, i, cx);
+                }
                 this.edit_paints(id, key, |p| {
                     if let Some(new) = p.get(i).and_then(|old| old.convert(PAINT_TYPES[t].0)) {
                         p[i] = new;
@@ -374,6 +388,29 @@ impl Editor {
             }));
             let middle: gpui::AnyElement = match paint {
                 Paint::Solid { color, .. } => self.field(&format!("paint:{key}:{i}:hex"), hex6(*color), window, cx).into_any_element(),
+                Paint::Image(img) => {
+                    let current = img.scale_mode;
+                    let trigger = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(24.))
+                        .px(px(4.))
+                        .rounded(px(3.))
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .child(div().text_color(rgb(TEXT)).child(SCALE_MODES.iter().find(|(m, _)| *m == current).map_or("Fill", |(_, l)| *l)))
+                        .child(div().text_color(rgb(TEXT_MUTED)).child("▾"));
+                    let options = SCALE_MODES.iter().map(|(_, l)| SharedString::from(*l)).collect();
+                    let selected = SCALE_MODES.iter().position(|(m, _)| *m == current);
+                    self.dropdown(&format!("scale-{key}-{i}"), trigger, options, selected, move |this, m, cx| {
+                        this.edit_paints(id, key, |p| {
+                            if let Some(Paint::Image(img)) = p.get_mut(i) {
+                                img.scale_mode = SCALE_MODES[m].0;
+                            }
+                        }, cx);
+                    }, cx)
+                    .into_any_element()
+                }
                 _ => div().text_color(rgb(TEXT)).child(PAINT_TYPES[type_index.unwrap_or(1)].1).into_any_element(),
             };
             let mut row = div()

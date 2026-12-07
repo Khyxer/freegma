@@ -147,6 +147,7 @@ impl Engine {
         };
         let result = run(&mut tx, cmd).and_then(|v| {
             if mutation {
+                check_images(&tx)?;
                 refit_groups(&mut tx)?;
                 sync_instances(&mut tx)?;
                 relayout(&mut tx)?;
@@ -980,6 +981,45 @@ fn depth(doc: &Document, mut id: NodeId) -> usize {
     d
 }
 
+/// Image paints must point at images in the document.
+fn check_images(tx: &Tx) -> Result<(), ApiError> {
+    for id in &tx.touched {
+        let Some(n) = tx.doc.get(*id) else { continue };
+        for paint in n.props.fills.iter().chain(&n.props.strokes) {
+            if let Some(img) = paint.image()
+                && tx.doc.image(&img.image_hash).is_none()
+            {
+                return Err(ApiError::Invalid(format!(
+                    "unknown image_hash '{}' on {id}: add the image with add_image first (or use create_image)",
+                    img.image_hash
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads image bytes from a path or base64 data.
+fn image_bytes(src: &ImageSource) -> Result<(Vec<u8>, Option<String>), ApiError> {
+    use base64::Engine as _;
+    match (&src.path, &src.data) {
+        (Some(path), None) => {
+            let bytes = std::fs::read(path).map_err(|e| ApiError::Invalid(format!("can't read image '{path}': {e}")))?;
+            let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string());
+            Ok((bytes, name))
+        }
+        (None, Some(data)) => {
+            let b64 = data.split_once(";base64,").map_or(data.as_str(), |(_, d)| d);
+            let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(clean)
+                .map_err(|e| ApiError::Invalid(format!("invalid base64 image data: {e}")))?;
+            Ok((bytes, None))
+        }
+        _ => Err(ApiError::Invalid("give exactly one of \"path\" or \"data\"".into())),
+    }
+}
+
 fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
     Ok(match cmd {
         Command::GetDocument(_) => {
@@ -1464,6 +1504,50 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             *tx.current_page = id;
             tx.selection.clear();
             json!({"id": id.to_string()})
+        }
+        Command::AddImage(p) => {
+            let (bytes, _) = image_bytes(&p.source)?;
+            let hash = tx.doc.add_image(bytes)?;
+            let img = tx.doc.image(&hash).expect("just added");
+            json!({"image_hash": hash, "width": img.width, "height": img.height})
+        }
+        Command::CreateImage(p) => {
+            let (bytes, file_name) = image_bytes(&p.source)?;
+            let hash = tx.doc.add_image(bytes)?;
+            let img = tx.doc.image(&hash).expect("just added");
+            let (iw, ih) = (img.width as f64, img.height as f64);
+            let (width, height) = match (p.width, p.height) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, w * ih / iw),
+                (None, Some(h)) => (h * iw / ih, h),
+                (None, None) => (iw, ih),
+            };
+            if !(width > 0.0 && height > 0.0) {
+                return Err(ApiError::Invalid("width and height must be positive".into()));
+            }
+            let parent = match &p.parent {
+                Some(r) => tx.resolve(r)?,
+                None => *tx.current_page,
+            };
+            let mut paint = fg_model::ImagePaint::new(hash.clone());
+            paint.scale_mode = p.scale_mode.unwrap_or_default();
+            let spec = NodeSpec {
+                kind: NodeKind::Rectangle,
+                reference: None,
+                props: PropsPatch {
+                    name: Some(p.name.or(file_name).unwrap_or_else(|| "Image".into())),
+                    x: Some(p.x.unwrap_or(0.0)),
+                    y: Some(p.y.unwrap_or(0.0)),
+                    width: Some(width),
+                    height: Some(height),
+                    fills: Some(vec![fg_model::Paint::Image(paint)]),
+                    ..Default::default()
+                },
+                children: vec![],
+            };
+            let mut out = vec![];
+            let id = create(tx, spec, parent, p.index.unwrap_or(usize::MAX), &mut out)?;
+            json!({"id": id.to_string(), "image_hash": hash, "width": width, "height": height})
         }
         Command::SetCurrentPage(p) => {
             let id = tx.resolve(&p.page)?;

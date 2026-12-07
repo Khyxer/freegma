@@ -6,6 +6,7 @@
 //! web build.
 
 pub mod cpu;
+pub mod images;
 pub mod text;
 
 use fg_model::Document;

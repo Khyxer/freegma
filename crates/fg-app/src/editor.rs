@@ -96,7 +96,7 @@ impl Editor {
         let mut status = None;
         let doc = match &path {
             Some(p) if p.exists() => {
-                match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Document::from_json(&s, 1).map_err(|e| e.to_string())) {
+                match std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Document::from_bytes(&b, 1).map_err(|e| e.to_string())) {
                     Ok(d) => d,
                     Err(e) => {
                         status = Some((format!("Couldn't open {}: {e}", p.display()), Instant::now()));
@@ -233,8 +233,8 @@ impl Editor {
         let Some(path) = self.path.clone() else {
             return self.set_status("No file: start Freegma with a path, e.g. `freegma design.fgm`".into());
         };
-        let json = self.engine.borrow().document().to_json();
-        match std::fs::write(&path, json) {
+        let bytes = self.engine.borrow().document().to_bytes();
+        match std::fs::write(&path, bytes) {
             Ok(()) => {
                 self.saved_version = self.engine.borrow().document().version();
                 self.set_status(format!("Saved {}", path.display()));
@@ -481,6 +481,7 @@ impl Editor {
             }
             "s" if ctrl => self.save(),
             "d" if ctrl && !sel.is_empty() => self.duplicate(cx),
+            "k" if ctrl && m.shift => self.place_image_dialog(cx),
             "k" if ctrl && m.alt && !sel.is_empty() => {
                 if let Some(r) = self.run(json!({"command": "create_component", "ids": sel}), cx)
                     && let Some(id) = r["id"].as_str().and_then(|s| s.parse().ok())
@@ -625,6 +626,10 @@ impl Editor {
     /// Pastes Freegma layers into the selected frame (or the page). Plain text
     /// becomes a text layer.
     fn paste(&mut self, cx: &mut Context<Self>) {
+        let images = self.clipboard_images(cx);
+        if !images.is_empty() {
+            return self.place_images(images, None, cx);
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
         let parent = {
             let e = self.engine.borrow();
@@ -1547,6 +1552,13 @@ impl Render for Editor {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                        let at = window.mouse_position();
+                        let o = this.canvas_bounds.get().origin;
+                        let (x, y) = this.camera.get().screen_to_page(f32::from(at.x - o.x) as f64, f32::from(at.y - o.y) as f64);
+                        let files: Vec<_> = paths.paths().iter().cloned().map(crate::image_import::ImageInput::File).collect();
+                        this.place_images(files, Some(KPoint::new(x, y)), cx);
+                    }))
                     .on_drop(cx.listener(|this, drag: &crate::assets::AssetDrag, window, cx| {
                         let at = window.mouse_position();
                         this.drop_asset(drag, at, cx);

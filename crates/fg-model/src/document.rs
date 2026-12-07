@@ -53,6 +53,8 @@ pub enum DocumentError {
     LastPage,
     #[error("invalid document file: {0}")]
     Format(String),
+    #[error("invalid image: {0}")]
+    Image(String),
 }
 
 /// The document tree. All mutation goes through [`Document::apply`].
@@ -66,13 +68,16 @@ pub struct Document {
     /// (version after the change, node changed). Removed nodes are listed
     /// with their whole subtree.
     change_log: VecDeque<(u64, NodeId)>,
+    /// Images by hash. Never removed while editing (undo may bring back a
+    /// layer that uses one); unused images are dropped when saving.
+    images: HashMap<String, crate::ImageAsset>,
 }
 
 impl Document {
     /// New document with one empty page. `client` is the id namespace of
     /// this editing session.
     pub fn new(client: u32) -> Self {
-        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new() };
+        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new() };
         doc.nodes.insert(
             NodeId::ROOT,
             Node {
@@ -132,6 +137,32 @@ impl Document {
         let id = NodeId::new(self.client, self.next_seq);
         self.next_seq += 1;
         id
+    }
+
+    /// Adds an encoded image (PNG, JPEG, WebP, GIF) and returns its hash.
+    /// Adding the same bytes twice returns the same hash.
+    pub fn add_image(&mut self, bytes: Vec<u8>) -> Result<String, DocumentError> {
+        let (hash, asset) = crate::ImageAsset::new(bytes).map_err(DocumentError::Image)?;
+        self.images.entry(hash.clone()).or_insert(asset);
+        Ok(hash)
+    }
+
+    pub fn image(&self, hash: &str) -> Option<&crate::ImageAsset> {
+        self.images.get(hash)
+    }
+
+    /// Hashes of the images used by image paints, sorted.
+    pub fn used_images(&self) -> Vec<String> {
+        let mut used: Vec<String> = self
+            .nodes
+            .values()
+            .flat_map(|n| n.props.fills.iter().chain(&n.props.strokes))
+            .filter_map(|p| p.image().map(|i| i.image_hash.clone()))
+            .filter(|h| self.images.contains_key(h))
+            .collect();
+        used.sort();
+        used.dedup();
+        used
     }
 
     pub fn get(&self, id: NodeId) -> Option<&Node> {
@@ -365,7 +396,7 @@ impl Document {
         if root.id != NodeId::ROOT || root.kind != NodeKind::Document {
             return Err(DocumentError::Format("first node must be the DOCUMENT root 0:0".into()));
         }
-        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new() };
+        let mut doc = Self { nodes: HashMap::new(), client, next_seq: 1, version: 0, change_log: VecDeque::new(), images: HashMap::new() };
         doc.nodes.insert(NodeId::ROOT, root.into_node());
         for data in it {
             let parent = data.parent.ok_or_else(|| DocumentError::Format(format!("node {} has no parent", data.id)))?;
@@ -384,6 +415,59 @@ impl Document {
     pub fn from_json(s: &str, client: u32) -> Result<Self, DocumentError> {
         let file: DocumentFile = serde_json::from_str(s).map_err(|e| DocumentError::Format(e.to_string()))?;
         Self::from_file(file, client)
+    }
+
+    /// Encodes the document for saving: plain JSON, or a zip with
+    /// `document.json` and `images/<hash>.<ext>` when it uses images.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let used = self.used_images();
+        if used.is_empty() {
+            return self.to_json().into_bytes();
+        }
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        // Images are already compressed.
+        let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let write = |zip: &mut zip::ZipWriter<_>, name: &str, opts, data: &[u8]| -> zip::result::ZipResult<()> {
+            zip.start_file(name, opts)?;
+            zip.write_all(data)?;
+            Ok(())
+        };
+        write(&mut zip, "document.json", deflated, self.to_json().as_bytes()).expect("in-memory zip");
+        for hash in used {
+            let img = &self.images[&hash];
+            write(&mut zip, &format!("images/{hash}.{}", img.ext), stored, &img.bytes).expect("in-memory zip");
+        }
+        zip.finish().expect("in-memory zip").into_inner()
+    }
+
+    /// Reads a saved document (plain JSON or zip, see [`Document::to_bytes`]).
+    pub fn from_bytes(bytes: &[u8], client: u32) -> Result<Self, DocumentError> {
+        if !bytes.starts_with(b"PK") {
+            let s = std::str::from_utf8(bytes).map_err(|_| DocumentError::Format("not a Freegma file".into()))?;
+            return Self::from_json(s, client);
+        }
+        use std::io::Read as _;
+        let err = |e: zip::result::ZipError| DocumentError::Format(e.to_string());
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(err)?;
+        let mut json = String::new();
+        zip.by_name("document.json")
+            .map_err(err)?
+            .read_to_string(&mut json)
+            .map_err(|e| DocumentError::Format(e.to_string()))?;
+        let mut doc = Self::from_json(&json, client)?;
+        for i in 0..zip.len() {
+            let mut f = zip.by_index(i).map_err(err)?;
+            if f.is_dir() || !f.name().map_err(err)?.starts_with("images/") {
+                continue;
+            }
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).map_err(|e| DocumentError::Format(e.to_string()))?;
+            doc.add_image(data)?;
+        }
+        Ok(doc)
     }
 }
 
@@ -429,6 +513,27 @@ mod tests {
         let id = doc.alloc_id();
         doc.apply(&Op::Insert { id, kind, parent, index: usize::MAX, props: Box::new(kind.default_props()) }).unwrap();
         id
+    }
+
+    #[test]
+    fn images_roundtrip_through_zip() {
+        let mut doc = Document::new(1);
+        let page = doc.pages()[0];
+        let hash = doc.add_image(crate::images::sample_png()).unwrap();
+        assert_eq!(doc.add_image(crate::images::sample_png()).unwrap(), hash, "content-addressed");
+        assert_eq!((doc.image(&hash).unwrap().width, doc.image(&hash).unwrap().height), (2, 1));
+        assert!(doc.add_image(b"not an image".to_vec()).is_err());
+        // Unused images aren't saved: plain JSON.
+        assert!(doc.to_bytes().starts_with(b"{"));
+        let r = insert(&mut doc, NodeKind::Rectangle, page);
+        let patch = PropsPatch { fills: Some(vec![Paint::Image(crate::ImagePaint::new(hash.clone()))]), ..Default::default() };
+        doc.apply(&Op::Set { id: r, patch: Box::new(patch) }).unwrap();
+        let bytes = doc.to_bytes();
+        assert!(bytes.starts_with(b"PK"));
+        let back = Document::from_bytes(&bytes, 1).unwrap();
+        assert_eq!(back.image(&hash).unwrap().bytes, doc.image(&hash).unwrap().bytes);
+        assert_eq!(back.to_json(), doc.to_json());
+        assert!(Document::from_bytes(doc.to_json().as_bytes(), 1).is_ok(), "plain JSON still loads");
     }
 
     #[test]

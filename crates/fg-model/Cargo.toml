@@ -11,3 +11,6 @@ schemars.workspace = true
 kurbo.workspace = true
 thiserror.workspace = true
 imbl = "7"
+zip.workspace = true
+imagesize.workspace = true
+sha1_smol.workspace = true

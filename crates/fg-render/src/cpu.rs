@@ -250,7 +250,7 @@ impl CpuRenderer {
         let path = node_path(n.kind, w, h, p.corner_radius, 0.0);
         if has_shape && self_visible {
             for paint in &p.fills {
-                self.draw_paint(paint, t, w, h, Shape::Fill(&path));
+                self.draw_paint(doc, paint, t, w, h, Shape::Fill(&path));
             }
             for e in &p.effects {
                 if let Effect::InnerShadow { color, offset, radius, spread, visible: true } = e {
@@ -273,12 +273,12 @@ impl CpuRenderer {
         }
 
         if n.kind == NodeKind::Text && self_visible && !p.characters.is_empty() {
-            self.draw_text(p, t);
+            self.draw_text(doc, p, t);
         }
 
         // Strokes go on top of fills and children.
         if has_shape && self_visible && !p.strokes.is_empty() && p.stroke_weight > 0.0 {
-            self.draw_strokes(&path, t, w, h, p.stroke_weight, p.stroke_align, &p.strokes);
+            self.draw_strokes(doc, &path, t, w, h, p.stroke_weight, p.stroke_align, &p.strokes);
         }
     }
 
@@ -304,7 +304,7 @@ impl CpuRenderer {
     }
 
     /// Draws `shape` (in the node's local space, transform `t`) with `paint`.
-    fn draw_paint(&mut self, paint: &Paint, t: Affine, w: f64, h: f64, shape: Shape) {
+    fn draw_paint(&mut self, doc: &Document, paint: &Paint, t: Affine, w: f64, h: f64, shape: Shape) {
         if !paint.is_visible() {
             return;
         }
@@ -317,6 +317,10 @@ impl CpuRenderer {
             Paint::Solid { color, opacity, .. } => {
                 self.ctx.set_paint(to_color(*color, *opacity as f32));
                 draw(&mut self.ctx);
+                return;
+            }
+            Paint::Image(img) => {
+                self.draw_image(doc, img, t, w, h, draw);
                 return;
             }
             _ => paint.gradient().expect("gradient paint"),
@@ -380,12 +384,61 @@ impl CpuRenderer {
                     self.ctx.pop_layer();
                 }
             }
-            Paint::Solid { .. } => unreachable!(),
+            Paint::Solid { .. } | Paint::Image(_) => unreachable!(),
         }
         self.ctx.reset_paint_transform();
     }
 
-    fn draw_text(&mut self, p: &fg_model::Props, t: Affine) {
+    /// Image paint: maps image pixels into the layer per scale mode, picks a
+    /// mip level for the on-screen size and clips where the image doesn't extend.
+    fn draw_image(&mut self, doc: &Document, img: &fg_model::ImagePaint, t: Affine, w: f64, h: f64, draw: impl Fn(&mut RenderContext)) {
+        use fg_model::ScaleMode;
+        use vello_cpu::peniko::{Extend, ImageQuality, ImageSampler};
+        let decoded = doc.image(&img.image_hash).and_then(|a| crate::images::decoded(&img.image_hash, a));
+        let Some(decoded) = decoded else {
+            // Missing or undecodable image: neutral placeholder.
+            self.ctx.set_paint(to_color(Color::from_hex_u32(0xE5E5E5), img.opacity as f32));
+            draw(&mut self.ctx);
+            return;
+        };
+        let full = &decoded.levels[0];
+        let (iw, ih) = (full.width() as f64, full.height() as f64);
+        let centered = |s: f64| Affine::translate(((w - iw * s) / 2.0, (h - ih * s) / 2.0)) * Affine::scale(s);
+        let (to_local, clip, repeat) = match img.scale_mode {
+            ScaleMode::Fill => (centered((w / iw).max(h / ih)), false, false),
+            ScaleMode::Fit => (centered((w / iw).min(h / ih)), true, false),
+            ScaleMode::Crop => {
+                let m = figma_affine(&img.image_transform);
+                if !m.determinant().is_normal() {
+                    return;
+                }
+                (Affine::scale_non_uniform(w, h) * m.inverse() * Affine::scale_non_uniform(1.0 / iw, 1.0 / ih), true, false)
+            }
+            ScaleMode::Tile => (Affine::scale(img.scaling_factor.max(0.01)), false, true),
+        };
+        if !to_local.determinant().is_normal() {
+            return;
+        }
+        let (pixmap, factor) = decoded.level_for(scale_of(t * to_local));
+        let extend = if repeat { Extend::Repeat } else { Extend::Pad };
+        let quality = if scale_of(t * to_local) * factor > 1.5 { ImageQuality::High } else { ImageQuality::Medium };
+        let brush = vello_cpu::Image {
+            image: vello_cpu::ImageSource::Pixmap(pixmap),
+            sampler: ImageSampler { x_extend: extend, y_extend: extend, quality, alpha: img.opacity.clamp(0.0, 1.0) as f32 },
+        };
+        if clip {
+            self.ctx.push_clip_layer(&(to_local * Rect::new(0.0, 0.0, iw, ih).to_path(0.1)));
+        }
+        self.ctx.set_paint_transform(to_local * Affine::scale(factor));
+        self.ctx.set_paint(brush);
+        draw(&mut self.ctx);
+        self.ctx.reset_paint_transform();
+        if clip {
+            self.ctx.pop_layer();
+        }
+    }
+
+    fn draw_text(&mut self, doc: &Document, p: &fg_model::Props, t: Affine) {
         let layout = crate::text::layout(p);
         for paint in p.fills.iter().filter(|p| p.is_visible()) {
             if let Paint::Solid { color, opacity, .. } = paint {
@@ -402,7 +455,7 @@ impl CpuRenderer {
             self.ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
             let pad = p.font_size;
             let area = Rect::new(-pad, -pad, p.width + pad, p.height + pad).to_path(0.1);
-            self.draw_paint(paint, t, p.width, p.height, Shape::Fill(&area));
+            self.draw_paint(doc, paint, t, p.width, p.height, Shape::Fill(&area));
             self.ctx.pop_layer();
             self.ctx.pop_layer();
         }
@@ -429,7 +482,7 @@ impl CpuRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_strokes(&mut self, path: &BezPath, t: Affine, w: f64, h: f64, weight: f64, align: StrokeAlign, paints: &[Paint]) {
+    fn draw_strokes(&mut self, doc: &Document, path: &BezPath, t: Affine, w: f64, h: f64, weight: f64, align: StrokeAlign, paints: &[Paint]) {
         self.ctx.set_transform(t);
         let width = match align {
             StrokeAlign::Center => weight,
@@ -450,7 +503,7 @@ impl CpuRenderer {
         }
         self.ctx.set_stroke(Stroke::new(width));
         for paint in paints {
-            self.draw_paint(paint, t, w, h, Shape::Stroke(path));
+            self.draw_paint(doc, paint, t, w, h, Shape::Stroke(path));
         }
         if align != StrokeAlign::Center {
             self.ctx.pop_layer();
@@ -572,6 +625,40 @@ mod tests {
         let r = render(&doc, page, 0);
         let edge = pixel(&r, 50, 100);
         assert!(edge[0] > 60 && edge[0] < 200, "blurred edge is gray: {edge:?}");
+    }
+
+    #[test]
+    fn image_scale_modes() {
+        let image = |doc: &mut Document, mode: &str, extra: &str| {
+            let hash = doc.add_image(fg_model::sample_png()).unwrap();
+            let paint: Paint = serde_json::from_str(&format!(r#"{{"type":"IMAGE","image_hash":"{hash}","scale_mode":"{mode}"{extra}}}"#)).unwrap();
+            let id = doc.get(doc.pages()[0]).unwrap().children[0];
+            doc.apply(&Op::Set { id, patch: Box::new(PropsPatch { fills: Some(vec![paint]), ..Default::default() }) }).unwrap();
+        };
+        // Bilinear filtering blends near the red/blue boundary: check the dominant color.
+        let red = |p: [u8; 4]| p[0] > 200 && p[2] < 60;
+        let blue = |p: [u8; 4]| p[2] > 200 && p[0] < 60;
+        let (mut doc, page) = scene(PropsPatch::default());
+        // FILL covers the 100x100 box: the 2x1 image becomes 200x100, centered.
+        image(&mut doc, "FILL", "");
+        let r = render(&doc, page, 0);
+        assert!(red(pixel(&r, 52, 100)), "{:?}", pixel(&r, 52, 100));
+        assert!(blue(pixel(&r, 148, 100)), "{:?}", pixel(&r, 148, 100));
+        // FIT: 100x50, centered vertically; above and below stays empty.
+        image(&mut doc, "FIT", "");
+        let r = render(&doc, page, 0);
+        assert_eq!(pixel(&r, 60, 60), [255, 255, 255, 255], "clipped outside the image");
+        assert!(red(pixel(&r, 52, 100)), "{:?}", pixel(&r, 52, 100));
+        // TILE at 10x: 20x10 tiles, so red/blue alternate every 10 px.
+        image(&mut doc, "TILE", r#","scaling_factor":10"#);
+        let r = render(&doc, page, 0);
+        assert!(red(pixel(&r, 55, 55)), "{:?}", pixel(&r, 55, 55));
+        assert!(blue(pixel(&r, 65, 55)), "{:?}", pixel(&r, 65, 55));
+        assert!(red(pixel(&r, 75, 95)), "{:?}", pixel(&r, 75, 95));
+        // A paint whose image is missing draws a placeholder instead of failing.
+        let missing: Paint = serde_json::from_str(r#"{"type":"IMAGE","image_hash":"nope"}"#).unwrap();
+        let (doc, page) = scene(PropsPatch { fills: Some(vec![missing]), ..Default::default() });
+        assert_eq!(pixel(&render(&doc, page, 0), 100, 100), [229, 229, 229, 255]);
     }
 
     #[test]

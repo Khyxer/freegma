@@ -240,6 +240,53 @@ pub enum Paint {
     GradientAngular(Gradient),
     /// Diamond gradient around (0.5, 0.5) in gradient space, reaching 1 at the box edges.
     GradientDiamond(Gradient),
+    /// Image fill (see `add_image`).
+    Image(ImagePaint),
+}
+
+/// How an image fills its layer (Figma's `ScaleMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScaleMode {
+    /// Cover the layer, cropping the overflow (keeps proportions).
+    #[default]
+    Fill,
+    /// Fit inside the layer (keeps proportions, may leave empty space).
+    Fit,
+    /// Place the image with `image_transform`.
+    Crop,
+    /// Repeat the image at its natural size times `scaling_factor`.
+    Tile,
+}
+
+/// Image paint data, following Figma's plugin API.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePaint {
+    /// Hash of an image in the document (returned by add_image).
+    pub image_hash: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub scale_mode: ScaleMode,
+    /// CROP only: maps the layer's box (0..1) to the image's box (0..1). Identity shows the whole image stretched.
+    #[serde(default = "identity", skip_serializing_if = "is_identity")]
+    pub image_transform: Transform,
+    /// TILE only: size of each tile relative to the image's natural size.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub scaling_factor: f64,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f64,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub visible: bool,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+impl ImagePaint {
+    pub fn new(image_hash: String) -> Self {
+        Self { image_hash, scale_mode: ScaleMode::Fill, image_transform: IDENTITY, scaling_factor: 1.0, opacity: 1.0, visible: true }
+    }
 }
 
 /// 2x3 affine matrix `[[a, c, e], [b, d, f]]` (Figma's `Transform`).
@@ -303,19 +350,27 @@ impl Paint {
         match self {
             Paint::Solid { visible, .. } => *visible,
             Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => g.visible,
+            Paint::Image(i) => i.visible,
+        }
+    }
+
+    pub fn image(&self) -> Option<&ImagePaint> {
+        match self {
+            Paint::Image(i) => Some(i),
+            _ => None,
         }
     }
 
     pub fn gradient(&self) -> Option<&Gradient> {
         match self {
-            Paint::Solid { .. } => None,
+            Paint::Solid { .. } | Paint::Image(_) => None,
             Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => Some(g),
         }
     }
 
     pub fn gradient_mut(&mut self) -> Option<&mut Gradient> {
         match self {
-            Paint::Solid { .. } => None,
+            Paint::Solid { .. } | Paint::Image(_) => None,
             Paint::GradientLinear(g) | Paint::GradientRadial(g) | Paint::GradientAngular(g) | Paint::GradientDiamond(g) => Some(g),
         }
     }
@@ -328,12 +383,14 @@ impl Paint {
             Paint::GradientRadial(_) => "GRADIENT_RADIAL",
             Paint::GradientAngular(_) => "GRADIENT_ANGULAR",
             Paint::GradientDiamond(_) => "GRADIENT_DIAMOND",
+            Paint::Image(_) => "IMAGE",
         }
     }
 
     pub fn opacity(&self) -> f64 {
         match self {
             Paint::Solid { opacity, .. } => *opacity,
+            Paint::Image(i) => i.opacity,
             _ => self.gradient().map_or(1.0, |g| g.opacity),
         }
     }
@@ -341,6 +398,7 @@ impl Paint {
     pub fn set_opacity(&mut self, v: f64) {
         match self {
             Paint::Solid { opacity, .. } => *opacity = v,
+            Paint::Image(i) => i.opacity = v,
             _ => {
                 if let Some(g) = self.gradient_mut() {
                     g.opacity = v;
@@ -352,6 +410,7 @@ impl Paint {
     pub fn set_visible(&mut self, v: bool) {
         match self {
             Paint::Solid { visible, .. } => *visible = v,
+            Paint::Image(i) => i.visible = v,
             _ => {
                 if let Some(g) = self.gradient_mut() {
                     g.visible = v;
@@ -364,11 +423,13 @@ impl Paint {
     pub fn primary_color(&self) -> Color {
         match self {
             Paint::Solid { color, .. } => *color,
+            Paint::Image(_) => Color::from_hex_u32(0xB3B3B3),
             _ => self.gradient().and_then(|g| g.gradient_stops.first()).map_or(Color::BLACK, |s| s.color),
         }
     }
 
     /// Converts to another paint type (by Figma name), keeping colors and opacity.
+    /// IMAGE needs an image, so it isn't a conversion target.
     pub fn convert(&self, type_name: &str) -> Option<Paint> {
         let (opacity, visible) = (self.opacity(), self.is_visible());
         let gradient = || match self.gradient() {
@@ -432,6 +493,21 @@ impl JsonSchema for Paint {
                     },
                     "required": ["type", "gradient_stops"],
                     "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "description": "Image fill. Get image_hash from add_image (or use create_image).",
+                    "properties": {
+                        "type": {"const": "IMAGE"},
+                        "image_hash": {"type": "string"},
+                        "scale_mode": {"enum": ["FILL", "FIT", "CROP", "TILE"], "description": "FILL (default): cover, cropping overflow. FIT: contain. CROP: placed by image_transform. TILE: repeat at natural size x scaling_factor."},
+                        "image_transform": {"type": "array", "description": "CROP only: [[a,c,e],[b,d,f]] mapping the layer's box (0..1) to the image's box (0..1)."},
+                        "scaling_factor": {"type": "number", "description": "TILE only. Default 1."},
+                        "opacity": {"type": "number"},
+                        "visible": {"type": "boolean"}
+                    },
+                    "required": ["type", "image_hash"],
+                    "additionalProperties": false
                 }
             ]
         })
@@ -455,6 +531,7 @@ impl<'de> Deserialize<'de> for Paint {
             GradientRadial(Gradient),
             GradientAngular(Gradient),
             GradientDiamond(Gradient),
+            Image(ImagePaint),
         }
         let v = serde_json::Value::deserialize(d)?;
         if let serde_json::Value::String(s) = &v {
@@ -469,6 +546,7 @@ impl<'de> Deserialize<'de> for Paint {
             Tagged::GradientRadial(g) => Paint::GradientRadial(g),
             Tagged::GradientAngular(g) => Paint::GradientAngular(g),
             Tagged::GradientDiamond(g) => Paint::GradientDiamond(g),
+            Tagged::Image(i) => Paint::Image(i),
         })
     }
 }

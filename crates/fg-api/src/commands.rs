@@ -283,6 +283,54 @@ pub struct RenderParams {
     pub background: Option<Color>,
 }
 
+/// Where image bytes come from: a file path or base64 data.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageSource {
+    /// Path to a PNG, JPEG, WebP or GIF file, readable by the Freegma process (use absolute paths).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Base64-encoded image bytes (a "data:image/...;base64," prefix is accepted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddImageParams {
+    #[serde(flatten)]
+    pub source: ImageSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateImageParams {
+    #[serde(flatten)]
+    pub source: ImageSource,
+    /// Parent for the new layer. Defaults to the current page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeRef>,
+    /// Position among the parent's children (0 = bottom). Defaults to the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Defaults to the image's width (or keeps proportions if only height is given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// Defaults to the image's height (or keeps proportions if only width is given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Layer name. Defaults to the file name, or "Image".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// FILL (default), FIT, CROP or TILE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_mode: Option<fg_model::ScaleMode>,
+}
+
 /// Compact schema for batch entries: repeating every command's full schema
 /// would multiply the tool list size; agents already know each tool's params.
 fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
@@ -296,7 +344,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
                 "group_nodes", "ungroup_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
-                "set_current_page", "set_selection", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
+                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
             ]}},
             "required": ["command"]
         }
@@ -328,6 +376,8 @@ pub enum Command {
     RemoveComponentProperty(RemoveComponentPropertyParams),
     SetComponentProperties(SetComponentPropertiesParams),
     CreatePage(CreatePageParams),
+    AddImage(AddImageParams),
+    CreateImage(CreateImageParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
     SetSelection(SetSelectionParams),
@@ -359,6 +409,7 @@ impl Command {
                 | Command::RemoveComponentProperty(_)
                 | Command::SetComponentProperties(_)
                 | Command::CreatePage(_)
+                | Command::CreateImage(_)
                 | Command::Batch(_)
         )
     }
@@ -386,6 +437,8 @@ impl Command {
             Command::RemoveComponentProperty(_) => "remove_component_property",
             Command::SetComponentProperties(_) => "set_component_properties",
             Command::CreatePage(_) => "create_page",
+            Command::AddImage(_) => "add_image",
+            Command::CreateImage(_) => "create_image",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",
             Command::SetSelection(_) => "set_selection",

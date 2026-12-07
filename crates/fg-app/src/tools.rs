@@ -67,6 +67,7 @@ const ICON_HAND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 
 pub const ICON_EYE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2.8 12s3.4-6 9.2-6 9.2 6 9.2 6-3.4 6-9.2 6-9.2-6-9.2-6z" stroke="black" stroke-width="1.5" fill="none" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" stroke="black" stroke-width="1.5" fill="none"/></svg>"#;
 pub const ICON_EYE_OFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 14.5c1.9 1.9 4.6 3.5 8 3.5 5.8 0 9.2-6 9.2-6s-.9-1.6-2.6-3.2M14.6 6.5A9.6 9.6 0 0 0 12 6C6.2 6 2.8 12 2.8 12M4.5 19.5l15-15" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>"#;
+pub const ICON_IMAGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1.5" stroke="black" stroke-width="1.6" fill="none"/><path d="m4.8 17 4.6-5 3.4 3.6 2.3-2.4 4.1 4.1" stroke="black" stroke-width="1.6" fill="none" stroke-linejoin="round"/><circle cx="15.5" cy="9.3" r="1.4" fill="black"/></svg>"#;
 pub const ICON_ROTATE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18.5 12a6.5 6.5 0 1 1-2-4.7M17 3.8v3.9h-3.9" stroke="black" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 /// Selection handles, by position on the node's local box (fractions).

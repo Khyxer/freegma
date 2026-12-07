@@ -25,6 +25,9 @@ vello_cpu = { version = "0.4", features = ["multithreading"] }
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland", "x11"] }
 image = { version = "0.25", default-features = false }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+imagesize = "0.15"
+sha1_smol = "1"
 
 [profile.dev]
 opt-level = 1
