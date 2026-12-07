@@ -76,6 +76,17 @@ crates/
   conserva el id.
 - **Auto layout:** nombres del plugin API de Figma (`layout_mode`, `item_spacing`, `padding_*`,
   `primary/counter_axis_align_items`, `layout_sizing_*` FIXED/HUG/FILL, `layout_positioning`).
+- **Constraints y layout** (`fg-api/src/engine.rs`): `constraints` (MIN/MAX/CENTER/STRETCH/SCALE por
+  eje) se aplican en `resize_children` cuando `update_nodes` cambia el tamaño de un frame (recursivo;
+  dentro de grupos todo escala; el texto con STRETCH pasa a HEIGHT y se re-mide). En instancias
+  redimensionadas lo hace `sync_props`: mapea x/y/w/h del componente por las constraints (no son
+  overrides). `layout_frame` hace wrap (solo HORIZONTAL con ancho fijo/fill; FILL se parte en su
+  min_width), `counter_axis_spacing` entre filas, `counter_axis_align_content` y min/max (también
+  reparte FILL respetando límites, `share_fill`). `layout_grids` (columnas/filas/grid, como el
+  `LayoutGrid` de Figma; `LayoutGrid::bands`) se dibujan como overlay de la UI
+  (`fg-app/src/layout_ui.rs`, Ctrl+Shift+4), no en el render. Panel: secciones Constraints, Layout
+  grid (campos `grid:<i>:<campo>`), wrap/min/max en Auto layout y "Variables" (vincular cualquier
+  propiedad numérica/booleana/texto/color en dos pasos).
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
   todavía no se ha ejecutado en un navegador).
 
@@ -241,7 +252,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~71 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~76 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -251,13 +262,13 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Formas, vectores, pluma, booleanas, máscaras (10) | ~80 % |
 | Rellenos, gradientes, efectos, imágenes (10) | ~80 % |
 | Panel de capas y páginas (8) | ~80 % (falta duplicar/reordenar páginas, Shift+rango, teclado) |
-| Auto layout (8) | ~70 % (falta wrap, min/max) |
-| Alinear, radios por esquina, constraints (8) | ~65 % (faltan constraints) |
+| Auto layout (8) | ~90 % (falta prueba a mano; wrap vertical no existe en Figma tampoco) |
+| Alinear, radios por esquina, constraints (8) | ~85 % (falta prueba a mano; constraints sin indicador en el canvas) |
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
 | Texto (10) | ~78 % (faltan listas, line_height por rango) |
-| Estilos y variables (10) | ~75 % (falta vincular números desde el panel, editar valores de estilos de texto/efecto en la UI, prueba a mano) |
-| Grids, reglas y guías (4) | 0 % |
+| Estilos y variables (10) | ~82 % (falta editar valores de estilos de texto/efecto en la UI, prueba a mano) |
+| Grids, reglas y guías (4) | ~40 % (layout grids hechos; faltan reglas y guías) |
 
 **Próxima sesión: empezar aquí.**
 1. Pedir al usuario la prueba a mano de lo que sigue sin probar en pantalla:
@@ -270,11 +281,12 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      Ctrl+B/I/U, y que al escribir los rangos se muevan bien.
    - estilos y variables (todo sin ver en pantalla): botón de estilos en Fill/Stroke/Effects/Text,
      crear estilo desde la capa, desvincular, listas sin selección, tabla de variables (Local
-     variables → Open variables), modos de página y de frame; párrafo (¶, ⇥) y estilo pendiente.
+     variables → Open variables), modos de página y de frame; párrafo (¶, ⇥) y estilo pendiente;
+     sección "Variables" (icono hexágono → propiedad → variable).
+   - layout: constraints al redimensionar un frame, wrap/row gap/min-max en Auto layout, sección
+     Layout grid y su dibujo (Ctrl+Shift+4 los oculta).
    Corregir lo que falle antes de seguir.
-2. Estilos y variables, lo que falta: vincular variables numéricas desde el panel (icono junto a
-   padding/gap/radio/tamaño), editar todos los valores de estilos de texto y efecto desde la UI.
-   Luego el punto 4 de la hoja de ruta (constraints, grids, wrap y min/max de auto layout).
+2. Lo que falta: reglas y guías; editar todos los valores de estilos de texto y efecto desde la UI.
    (Las listas de texto quedan pendientes: Parley solo tiene una sangría por layout.)
 
 Hoja de ruta a 100 % (en orden):
@@ -284,7 +296,7 @@ Hoja de ruta a 100 % (en orden):
 2. ~~Texto: fuentes del sistema, estilos mixtos, decoración/caso~~ (hecho el 2026-12-07, falta prueba
    a mano). paragraph_spacing/indent y estilo pendiente hechos. Pendiente: listas.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
-4. Constraints, layout grids, reglas; auto layout wrap y min/max.
+4. ~~Constraints, layout grids, auto layout wrap y min/max~~ (hecho el 2026-12-07). Faltan reglas.
 5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
 6. Edición de vectores: varios puntos, pluma que continúa paths abiertos.
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
