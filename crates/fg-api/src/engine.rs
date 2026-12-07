@@ -1148,6 +1148,25 @@ fn normalize_vectors(tx: &mut Tx) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// x/y/rotation that give a layer the local transform `local` (translation
+/// plus rotation about the box center, see `Node::local_transform`).
+fn placement(p: &fg_model::Props, local: kurbo::Affine) -> PropsPatch {
+    let [a, b, _, _, e, f] = local.as_coeffs();
+    let theta = b.atan2(a);
+    let c = kurbo::Vec2::new(p.width / 2.0, p.height / 2.0);
+    let rc = kurbo::Affine::rotate(theta) * c.to_point();
+    let (x, y) = (e - c.x + rc.x, f - c.y + rc.y);
+    let mut rotation = round3(theta.to_degrees());
+    if rotation <= -180.0 {
+        rotation += 360.0;
+    }
+    let mut patch = PropsPatch { x: Some(round3(x)), y: Some(round3(y)), ..Default::default() };
+    if (rotation - p.rotation).abs() > 1e-3 {
+        patch.rotation = Some(rotation + 0.0);
+    }
+    patch
+}
+
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
@@ -1314,6 +1333,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 tx.apply(Op::Remove { id })?;
                 deleted.push(id.to_string());
             }
+            if tx.doc.pages().is_empty() {
+                return Err(ApiError::Invalid("a document needs at least one page".into()));
+            }
             json!({"deleted": deleted})
         }
         Command::MoveNodes(p) => {
@@ -1325,9 +1347,25 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                     guard_structure(tx.doc, *id, "move")?;
                 }
             }
-            for (i, id) in ids.iter().enumerate() {
-                let index = p.index.map_or(usize::MAX, |idx| idx + i);
-                tx.apply(Op::Move { id: *id, parent, index })?;
+            let before: Vec<kurbo::Affine> = ids.iter().map(|id| tx.doc.page_transform(*id)).collect();
+            // `index` counts the parent's other children: park the moved layers on
+            // top first, then each one goes to its slot (the parked ones sit above
+            // every slot, so taking them out doesn't shift it).
+            for id in &ids {
+                tx.apply(Op::Move { id: *id, parent, index: usize::MAX })?;
+            }
+            if let Some(idx) = p.index {
+                for (i, id) in ids.iter().enumerate() {
+                    tx.apply(Op::Move { id: *id, parent, index: idx + i })?;
+                }
+            }
+            if p.keep_position {
+                let parent_t = tx.doc.page_transform(parent);
+                for (id, old) in ids.iter().zip(before) {
+                    let n = tx.doc.node(*id)?;
+                    let patch = placement(&n.props, parent_t.inverse() * old);
+                    tx.apply(Op::Set { id: *id, patch: Box::new(patch) })?;
+                }
             }
             json!({"moved": ids.len()})
         }

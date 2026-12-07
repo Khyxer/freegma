@@ -98,11 +98,14 @@ pub struct DeleteNodesParams {
 pub struct MoveNodesParams {
     /// Nodes to move, kept in this order.
     pub ids: Vec<NodeRef>,
-    /// New parent (page, frame or group). x/y stay relative to the parent.
+    /// New parent (page, frame or group). x/y stay relative to the parent unless keep_position.
     pub parent: NodeRef,
-    /// Position among the new parent's children (0 = bottom). Defaults to the top.
+    /// Position among the new parent's other children (0 = bottom). Defaults to the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
+    /// Keep the layers where they are on the page (adjusts x/y/rotation to the new parent).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_position: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

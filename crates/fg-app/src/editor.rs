@@ -80,6 +80,10 @@ pub struct Editor {
     pub(crate) pen: Option<crate::pen::Pen>,
     /// Vector whose points are being edited.
     pub(crate) vector_edit: Option<VectorEdit>,
+    /// Layer or page being renamed in the left panel.
+    pub(crate) renaming: Option<NodeId>,
+    /// Where dragged layers would drop in the layers panel.
+    pub(crate) layer_drop: Option<(NodeId, crate::layers::DropZone)>,
     /// Document version last copied to the recovery file.
     pub(crate) recovery_version: Option<u64>,
     /// Export settings (scale) and the folder of the last export.
@@ -157,6 +161,8 @@ impl Editor {
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
             pen: None,
             vector_edit: None,
+            renaming: None,
+            layer_drop: None,
             recovery_version: None,
             export_scale: 1.0,
             export_dir: None,
@@ -498,6 +504,12 @@ impl Editor {
             "s" if ctrl && m.shift => self.save_as(cx),
             "s" if ctrl => self.save(cx),
             "n" if ctrl => self.new_document(window, cx),
+            "r" if ctrl && sel.len() == 1 => {
+                let id = self.engine.borrow().selection().first().copied();
+                if let Some(id) = id {
+                    self.start_rename(id, window, cx);
+                }
+            }
             "o" if ctrl => self.open_dialog(window, cx),
             "e" if ctrl && m.shift => self.export_selection(cx),
             "c" if ctrl && m.shift => self.copy_as_png(cx),
@@ -1631,6 +1643,23 @@ impl Editor {
                             return;
                         }
                         TextFieldEvent::Changed(_) => return,
+                        // Focus went elsewhere: don't take it back.
+                        TextFieldEvent::Blurred => {
+                            if k == "rename" {
+                                this.renaming = None;
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        TextFieldEvent::Commit(v) if k == "rename" => {
+                            if let Some(id) = this.renaming.take() {
+                                let name = v.trim();
+                                if !name.is_empty() {
+                                    this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "name": name}]}), cx);
+                                }
+                            }
+                        }
+                        TextFieldEvent::Cancel if k == "rename" => this.renaming = None,
                         TextFieldEvent::Commit(v) if k == "asset_search" => {
                             this.asset_query = v.clone();
                         }

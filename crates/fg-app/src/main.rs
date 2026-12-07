@@ -17,6 +17,7 @@ mod canvas;
 mod editor;
 mod file_ops;
 mod image_import;
+mod layers;
 mod live;
 mod panels;
 mod pen;
@@ -28,6 +29,7 @@ mod text_util;
 mod theme;
 mod tools;
 mod vector_edit;
+mod widgets;
 
 use editor::Editor;
 use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};

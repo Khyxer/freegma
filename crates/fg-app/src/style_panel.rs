@@ -3,6 +3,7 @@
 
 use crate::editor::{Editor, fmt};
 use crate::theme::*;
+use crate::widgets::*;
 use crate::tools::{ICON_EYE, ICON_EYE_OFF, ICON_ROTATE};
 use fg_model::{BlendMode, Color, ColorStop, Effect, Node, NodeId, Paint};
 use gpui::{Context, SharedString, Window, anchored, deferred, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, svg};
@@ -33,54 +34,6 @@ const EFFECT_TYPES: [(&str, &str); 4] = [
     ("LAYER_BLUR", "Layer blur"),
     ("BACKGROUND_BLUR", "Background blur"),
 ];
-
-fn section() -> gpui::Div {
-    div().flex().flex_col().gap(px(6.)).px(px(16.)).py(px(12.)).border_b_1().border_color(rgb(BORDER))
-}
-
-fn header(title: impl Into<SharedString>) -> gpui::Div {
-    div().flex().items_center().justify_between().h(px(20.)).child(
-        div().text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()),
-    )
-}
-
-fn icon_button(id: impl Into<SharedString>, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(20.))
-        .rounded(px(3.))
-        .text_color(rgb(TEXT_MUTED))
-        .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT)))
-        .child(label)
-}
-
-fn svg_button(id: impl Into<SharedString>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(20.))
-        .rounded(px(3.))
-        .hover(|s| s.bg(rgb(BG_HOVER)))
-        .child(svg().size(px(14.)).data(icon.as_bytes()).text_color(rgb(TEXT_MUTED)))
-}
-
-fn labeled(prefix: &'static str, field: gpui::Entity<crate::text_field::TextField>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .flex_1()
-        .min_w_0()
-        .child(div().flex_none().text_color(rgb(TEXT_MUTED)).child(prefix))
-        .child(div().flex_1().min_w_0().child(field))
-}
 
 /// A color chip; gradients show their first and last stops.
 fn swatch(paint: &Paint, size: f32) -> gpui::Div {
@@ -441,15 +394,15 @@ impl Editor {
             let mut aligns = div().flex().gap(px(2.)).flex_1();
             for (label, value) in [("Inside", "INSIDE"), ("Center", "CENTER"), ("Outside", "OUTSIDE")] {
                 let active = serde_json::to_value(align).ok().and_then(|v| v.as_str().map(String::from)).as_deref() == Some(value);
-                aligns = aligns.child(crate::panels::toggle(format!("sa-{value}"), label, active).on_click(cx.listener(move |this, _, _, cx| {
+                aligns = aligns.child(toggle(format!("sa-{value}"), label, active).on_click(cx.listener(move |this, _, _, cx| {
                     this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "stroke_align": value}]}), cx);
                 })));
             }
-            s = s.child(div().flex().gap(px(8.)).child(div().w(px(70.)).child(labeled("W", weight))).child(aligns));
+            s = s.child(div().flex().gap(px(8.)).child(div().w(px(70.)).child(labeled_auto("W", weight))).child(aligns));
             let dash_text = node.props.dash_pattern.iter().map(|d| fmt(*d)).collect::<Vec<_>>().join(", ");
             let dash = self.field("dash", if dash_text.is_empty() { "Solid".into() } else { dash_text }, window, cx);
             let join = self.enum_dropdown("join", serde_json::to_value(node.props.stroke_join).unwrap_or_default(), &[("MITER", "Miter"), ("BEVEL", "Bevel"), ("ROUND", "Round")], id, "stroke_join", cx);
-            let mut row = div().flex().items_center().gap(px(8.)).child(labeled("Dash", dash)).child(join);
+            let mut row = div().flex().items_center().gap(px(8.)).child(labeled_auto("Dash", dash)).child(join);
             if node.kind == fg_model::NodeKind::Vector {
                 let cap = self.enum_dropdown("cap", serde_json::to_value(node.props.stroke_cap).unwrap_or_default(), &[("NONE", "Butt"), ("ROUND", "Round"), ("SQUARE", "Square")], id, "stroke_cap", cx);
                 row = row.child(cap);
@@ -586,8 +539,8 @@ impl Editor {
                     let hex = self.field(&format!("effect:{i}:hex"), hex6(*color), window, cx);
                     let alpha = self.field(&format!("effect:{i}:alpha"), format!("{}%", fmt((color.a as f64 * 100.0).round())), window, cx);
                     body = body
-                        .child(div().flex().gap(px(8.)).child(labeled("X", x)).child(labeled("Y", y)))
-                        .child(div().flex().gap(px(8.)).child(labeled("Blur", r)).child(labeled("Spread", sp)))
+                        .child(div().flex().gap(px(8.)).child(labeled_auto("X", x)).child(labeled_auto("Y", y)))
+                        .child(div().flex().gap(px(8.)).child(labeled_auto("Blur", r)).child(labeled_auto("Spread", sp)))
                         .child(
                             div()
                                 .flex()
@@ -600,7 +553,7 @@ impl Editor {
                 }
                 Effect::LayerBlur { radius, .. } | Effect::BackgroundBlur { radius, .. } => {
                     let r = self.field(&format!("effect:{i}:radius"), fmt(*radius), window, cx);
-                    body = body.child(div().flex().gap(px(8.)).child(labeled("Blur", r)).child(div().flex_1()));
+                    body = body.child(div().flex().gap(px(8.)).child(labeled_auto("Blur", r)).child(div().flex_1()));
                     if matches!(effect, Effect::BackgroundBlur { .. }) {
                         body = body.child(div().text_color(rgb(TEXT_MUTED)).child("Not rendered yet"));
                     }

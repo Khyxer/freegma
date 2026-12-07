@@ -47,6 +47,8 @@ pub enum TextFieldEvent {
     Changed(String),
     Commit(String),
     Cancel,
+    /// Focus left without changes.
+    Blurred,
 }
 
 pub struct TextField {
@@ -76,6 +78,8 @@ impl TextField {
                 let v = this.content.to_string();
                 this.original = this.content.clone();
                 cx.emit(TextFieldEvent::Commit(v));
+            } else {
+                cx.emit(TextFieldEvent::Blurred);
             }
         });
         Self {
@@ -110,6 +114,14 @@ impl TextField {
             self.selected_range = 0..0;
             self.marked_range = None;
         }
+    }
+
+    /// Focuses the field with all its text selected (to type a replacement).
+    pub fn focus_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {

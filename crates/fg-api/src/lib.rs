@@ -147,6 +147,40 @@ mod tests {
     }
 
     #[test]
+    fn move_nodes_index_keep_position_and_last_page() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "name": "a"}, {"type": "RECTANGLE", "name": "b"},
+            {"type": "RECTANGLE", "name": "c"}, {"type": "RECTANGLE", "name": "d"},
+            {"type": "FRAME", "name": "F", "x": 100, "y": 50, "width": 200, "height": 200, "rotation": 30},
+        ]}))
+        .unwrap();
+        let names = |e: &Engine| -> Vec<String> {
+            let doc = e.document();
+            doc.get(e.current_page()).unwrap().children.iter().map(|c| doc.get(*c).unwrap().props.name.clone()).collect()
+        };
+        // Index among the other children: a, c, F stay; b and d go between a and c.
+        exec(&mut e, json!({"command": "move_nodes", "ids": ["1:5", "1:3"], "parent": "1:1", "index": 1})).unwrap();
+        assert_eq!(names(&e), ["a", "d", "b", "c", "F"]);
+
+        // Into a rotated frame, staying put on the page.
+        let id: fg_model::NodeId = "1:2".parse().unwrap();
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "x": 150, "y": 80, "width": 40, "height": 20, "rotation": 10}]})).unwrap();
+        let before = e.document().page_transform(id);
+        exec(&mut e, json!({"command": "move_nodes", "ids": ["1:2"], "parent": "1:6", "keep_position": true})).unwrap();
+        let after = e.document().page_transform(id);
+        for (a, b) in before.as_coeffs().iter().zip(after.as_coeffs()) {
+            assert!((a - b).abs() < 1e-2, "{before:?} vs {after:?}");
+        }
+        assert!((e.document().get(id).unwrap().props.rotation - -20.0).abs() < 1e-6);
+
+        // The last page can't go.
+        let err = exec(&mut e, json!({"command": "delete_nodes", "ids": ["1:1"]})).unwrap_err();
+        assert!(err.to_string().contains("at least one page"), "{err}");
+        assert_eq!(e.document().pages().len(), 1);
+    }
+
+    #[test]
     fn vectors_keep_paths_and_box_in_sync() {
         let mut e = Engine::new(Document::new(1));
         exec(&mut e, json!({"command": "create_nodes", "nodes": [

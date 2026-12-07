@@ -1,11 +1,11 @@
 //! Side panels and the floating toolbar.
 
 use crate::editor::{Editor, fmt};
-use crate::text_field::TextField;
 use crate::theme::*;
+use crate::widgets::*;
 use crate::tools::Tool;
 use fg_model::{Node, NodeId, NodeKind, TextAlign, TextAutoResize};
-use gpui::{AnyElement, Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg, uniform_list};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px, rgb, svg};
 use serde_json::json;
 
 /// Main component name and number of overrides inside an instance.
@@ -26,7 +26,7 @@ fn n_kind_is_text(this: &Editor, id: NodeId) -> bool {
     this.engine.borrow().document().get(id).is_some_and(|n| n.kind == NodeKind::Text)
 }
 
-fn kind_glyph(kind: NodeKind) -> &'static str {
+pub(crate) fn kind_glyph(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Frame => "#",
         NodeKind::Component => "❖",
@@ -42,286 +42,11 @@ fn kind_glyph(kind: NodeKind) -> &'static str {
     }
 }
 
-fn section_title(title: &'static str) -> gpui::Div {
-    div().px(px(16.)).pt(px(12.)).pb(px(6.)).text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title)
-}
-
-fn section() -> gpui::Div {
-    div().flex().flex_col().gap(px(6.)).px(px(16.)).py(px(12.)).border_b_1().border_color(rgb(BORDER))
-}
-
-fn header(title: impl Into<SharedString>) -> gpui::Div {
-    div().flex().items_center().justify_between().h(px(20.)).child(
-        div().text_color(rgb(TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()),
-    )
-}
-
-/// Labeled input, Figma-style: a short muted prefix inside the field row.
-fn labeled(prefix: &'static str, field: Entity<TextField>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .flex_1()
-        .min_w_0()
-        .child(div().w(px(14.)).flex_none().text_color(rgb(TEXT_MUTED)).child(prefix))
-        .child(div().flex_1().min_w_0().child(field))
-}
-
-fn row2(a: impl IntoElement, b: impl IntoElement) -> gpui::Div {
-    div().flex().gap(px(8.)).child(a).child(b)
-}
-
-fn icon_button(id: impl Into<SharedString>, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(20.))
-        .rounded(px(3.))
-        .text_color(rgb(TEXT_MUTED))
-        .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT)))
-        .child(label)
-}
-
-pub(crate) fn toggle(id: impl Into<SharedString>, label: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(24.))
-        .flex_1()
-        .rounded(px(3.))
-        .text_color(rgb(if active { TEXT } else { TEXT_MUTED }))
-        .bg(rgb(if active { BG_HOVER } else { BG_FIELD }))
-        .hover(|s| s.text_color(rgb(TEXT)))
-        .child(label)
-}
-
 impl Editor {
     pub(crate) fn title(&self) -> String {
         let name = self.path.as_ref().and_then(|p| p.file_stem()).map_or("Untitled".to_string(), |s| s.to_string_lossy().to_string());
         let dirty = self.engine.borrow().document().version() != self.saved_version;
         if dirty { format!("{name} •") } else { name }
-    }
-
-    /// Flattened layer rows (depth, id, has children), cached per document
-    /// version / page / collapse state.
-    fn refresh_layer_rows(&mut self) {
-        let engine = self.engine.borrow();
-        let doc = engine.document();
-        let page = engine.current_page();
-        // Reveal selected layers inside collapsed parents.
-        for id in engine.selection() {
-            let mut cur = doc.get(*id).and_then(|n| n.parent);
-            while let Some(p) = cur {
-                if self.collapsed.remove(&p) {
-                    self.collapse_gen += 1;
-                }
-                cur = doc.get(p).and_then(|n| n.parent);
-            }
-        }
-        let key = (doc.version(), page, self.collapse_gen);
-        if self.layer_rows_key == Some(key) {
-            return;
-        }
-        let mut rows = vec![];
-        let mut stack: Vec<(usize, NodeId)> = doc.get(page).map(|p| p.children.iter().map(|c| (0, *c)).collect()).unwrap_or_default();
-        // Children are bottom-to-top; the panel lists top-most first.
-        while let Some((depth, id)) = stack.pop() {
-            let Some(n) = doc.get(id) else { continue };
-            rows.push((depth, id, !n.children.is_empty()));
-            if !self.collapsed.contains(&id) {
-                stack.extend(n.children.iter().map(|c| (depth + 1, *c)));
-            }
-        }
-        self.layer_rows = std::rc::Rc::new(rows);
-        self.layer_rows_key = Some(key);
-    }
-
-    fn render_layer_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
-        let rows = self.layer_rows.clone();
-        let engine = self.engine.borrow();
-        let doc = engine.document();
-        let selection = engine.selection();
-        rows[range.start.min(rows.len())..range.end.min(rows.len())]
-            .iter()
-            .filter_map(|&(depth, id, has_children)| {
-                let n = doc.get(id)?;
-                let selected = selection.contains(&id);
-                let hidden = !n.props.visible;
-                let collapsed = self.collapsed.contains(&id);
-                Some(
-                    div()
-                        .id(SharedString::from(format!("layer-{id}")))
-                        .group("layer")
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .pl(px(8. + depth as f32 * 14.))
-                        .pr(px(8.))
-                        .h(px(28.))
-                        .text_color(rgb(if hidden {
-                            TEXT_MUTED
-                        } else if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) {
-                            COMPONENT
-                        } else {
-                            TEXT
-                        }))
-                        .when(selected, |d| d.bg(rgb(BG_SELECTED)))
-                        .when(!selected, |d| d.hover(|s| s.bg(rgb(BG_HOVER))))
-                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                            this.stop_text_edit(window, cx);
-                            let mut e = this.engine.borrow_mut();
-                            let mut sel = e.selection().to_vec();
-                            if ev.modifiers().shift {
-                                if let Some(i) = sel.iter().position(|s| *s == id) {
-                                    sel.remove(i);
-                                } else {
-                                    sel.push(id);
-                                }
-                            } else {
-                                sel = vec![id];
-                            }
-                            e.select(sel);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("fold-{id}")))
-                                .w(px(12.))
-                                .text_color(rgb(TEXT_MUTED))
-                                .when(has_children, |d| {
-                                    d.child(if collapsed { "▸" } else { "▾" }).on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if !this.collapsed.remove(&id) {
-                                            this.collapsed.insert(id);
-                                        }
-                                        this.collapse_gen += 1;
-                                        cx.notify();
-                                    }))
-                                }),
-                        )
-                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) { COMPONENT } else { TEXT_MUTED })).child(if n.props.is_mask { "◐" } else { kind_glyph(n.kind) }))
-                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(n.props.name.clone())))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("vis-{id}")))
-                                .px(px(4.))
-                                .text_color(rgb(TEXT_MUTED))
-                                .when(!hidden, |d| d.invisible().group_hover("layer", |s| s.visible()))
-                                .hover(|s| s.text_color(rgb(TEXT)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "visible": hidden}]}), cx);
-                                }))
-                                .child(if hidden { "hidden" } else { "hide" }),
-                        ),
-                )
-            })
-            .collect()
-    }
-
-    pub(crate) fn layers_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.refresh_layer_rows();
-        let engine = self.engine.borrow();
-        let doc = engine.document();
-        let pages: Vec<_> = doc
-            .pages()
-            .iter()
-            .map(|p| (*p, doc.get(*p).map(|n| n.props.name.clone()).unwrap_or_default(), *p == engine.current_page()))
-            .collect();
-        drop(engine);
-
-        let page_rows = pages.into_iter().map(|(id, name, current)| {
-            div()
-                .id(SharedString::from(format!("page-{id}")))
-                .px(px(16.))
-                .py(px(5.))
-                .text_color(rgb(if current { TEXT } else { TEXT_MUTED }))
-                .when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                .hover(|s| s.bg(rgb(BG_HOVER)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.stop_text_edit(window, cx);
-                    this.engine.borrow_mut().set_page(id);
-                    this.needs_fit = true;
-                    cx.notify();
-                }))
-                .child(name)
-        });
-        let count = self.layer_rows.len();
-
-        let body: AnyElement = if self.assets_tab_open {
-            self.assets_tab(window, cx)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .child(section_title("Pages"))
-                .child(div().flex().flex_col().pb(px(8.)).border_b_1().border_color(rgb(BORDER)).children(page_rows))
-                .child(section_title("Layers"))
-                .child(
-                    uniform_list("layers", count, cx.processor(|this, range, _, cx| this.render_layer_rows(range, cx)))
-                        .w_full()
-                        .flex_1()
-                        .min_h_0(),
-                )
-                .into_any_element()
-        };
-        div()
-            .w(px(240.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .border_r_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_color(rgb(TEXT))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_size(px(13.))
-                    .child(self.title()),
-            )
-            .child({
-                let tab = |id: &'static str, label: &'static str, active: bool| {
-                    div()
-                        .id(id)
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(4.))
-                        .text_color(rgb(if active { TEXT } else { TEXT_MUTED }))
-                        .when(active, |d| d.bg(rgb(BG_HOVER)).font_weight(gpui::FontWeight::SEMIBOLD))
-                        .hover(|s| s.text_color(rgb(TEXT)))
-                        .child(label)
-                };
-                let assets = self.assets_tab_open;
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(tab("tab-layers", "Layers", !assets).on_click(cx.listener(|this, _, _, cx| {
-                        this.assets_tab_open = false;
-                        cx.notify();
-                    })))
-                    .child(tab("tab-assets", "Assets", assets).on_click(cx.listener(|this, _, _, cx| {
-                        this.assets_tab_open = true;
-                        cx.notify();
-                    })))
-            })
-            .child(body)
-            .into_any_element()
     }
 
     /// Main component / instance info and actions.
