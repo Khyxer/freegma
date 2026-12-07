@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub mod files;
+mod schema;
 
 /// Where commands are executed.
 pub trait Backend: Send + Sync + 'static {
@@ -159,7 +160,7 @@ impl FreegmaServer {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
-            compact_schema(&mut schema);
+            schema::compact(&mut schema);
             if let serde_json::Value::Object(o) = schema {
                 route.attr.input_schema = std::sync::Arc::new(o);
             }
@@ -182,31 +183,6 @@ impl FreegmaServer {
             ]),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e)]),
         })
-    }
-}
-
-/// Drops schema keywords that cost tokens without helping agents: number
-/// formats ("double", "uint32"…), titles and the meta-schema URI. Keys of
-/// `properties` maps are parameter names, so those are never removed.
-fn compact_schema(v: &mut serde_json::Value) {
-    match v {
-        serde_json::Value::Object(o) => {
-            o.remove("$schema");
-            if o.get("title").is_some_and(|t| t.is_string()) {
-                o.remove("title");
-            }
-            if o.get("format").and_then(|f| f.as_str()).is_some_and(|f| !matches!(f, "uri" | "date-time")) {
-                o.remove("format");
-            }
-            for (k, child) in o.iter_mut() {
-                match (k.as_str(), child) {
-                    ("properties" | "$defs" | "definitions", serde_json::Value::Object(map)) => map.values_mut().for_each(compact_schema),
-                    (_, child) => compact_schema(child),
-                }
-            }
-        }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(compact_schema),
-        _ => {}
     }
 }
 
@@ -469,7 +445,7 @@ impl FreegmaServer {
 
     #[tool(description = "The user's files (local library): list recents/drafts/a project/all/starred/projects/trash \
         or search; open one to work on (live: opens a tab in the app); create, create_project, rename, duplicate, \
-        move, trash, restore, star.")]
+        move, trash, restore, star, link (an outside folder as a project).")]
     async fn files(&self, p: Parameters<files::FilesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         let p = p.0;
         if p.action == Some(files::FilesAction::Open) {

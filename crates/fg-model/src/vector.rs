@@ -13,14 +13,11 @@ pub enum WindingRule {
     Evenodd,
 }
 
-/// One path of a vector layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VectorPath {
-    /// SVG path data in the layer's local pixels, e.g. "M 0 0 L 100 0 L 50 80 Z". Freegma moves the
-    /// layer so the path's bounding box starts at 0,0 (x/y absorb the offset).
+    /// SVG path data in local pixels, e.g. "M 0 0 L 100 0 L 50 80 Z" (the box is moved to fit it).
     pub data: String,
-    /// Fill rule for overlapping parts. Default NONZERO.
     #[serde(default, skip_serializing_if = "is_default")]
     pub winding_rule: WindingRule,
 }

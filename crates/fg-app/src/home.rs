@@ -28,6 +28,8 @@ pub enum HomeEvent {
     Open { path: PathBuf, new_tab: bool },
     /// "Open…" button: the workspace shows the system dialog and opens the file.
     OpenDialog,
+    /// "Open in new window".
+    OpenInWindow(PathBuf),
 }
 
 // ---- Pure logic ------------------------------------------------------------------
@@ -70,7 +72,7 @@ impl View {
         match self {
             View::Recents => ("No recent files", "Files you open show up here. Create a design file to get started."),
             View::Drafts => ("No drafts yet", "Files that are not in a project live here."),
-            View::AllProjects => ("No projects yet", "Create a project with the + next to Projects to organize your files."),
+            View::AllProjects => ("No projects yet", "Create a project with the + next to Projects, or link a folder from your disk."),
             View::Trash => ("The trash is empty", "Deleted files and projects can be restored from here."),
             View::Project(_) => ("This project is empty", "Create a design file to add it to this project."),
             View::Search(_) => ("No files match your search", "Try a different name or project."),
@@ -173,6 +175,7 @@ pub(crate) fn is_linked(p: &Project) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Cmd {
     Open { path: PathBuf, new_tab: bool },
+    OpenInWindow(PathBuf),
     Rename(PathBuf),
     Duplicate(PathBuf),
     MoveTo { path: PathBuf, dir: PathBuf },
@@ -186,6 +189,8 @@ pub(crate) enum Cmd {
     DeleteForever(String),
     EmptyTrash,
     SetSort(Sort),
+    /// Pick a folder on disk and show it as a project.
+    LinkFolder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +209,7 @@ pub(crate) fn file_menu(f: &FileEntry, projects: &[Project], drafts: &Path) -> V
     let mut v = vec![
         item("Open", Cmd::Open { path: p.clone(), new_tab: false }),
         item("Open in new tab", Cmd::Open { path: p.clone(), new_tab: true }),
+        item("Open in new window", Cmd::OpenInWindow(p.clone())),
         MenuItem::Sep,
         item("Rename", Cmd::Rename(p.clone())),
         item("Duplicate", Cmd::Duplicate(p.clone())),
@@ -453,6 +459,24 @@ impl Home {
         .detach();
     }
 
+    /// "Link folder…": shows a folder from anywhere on disk as a project (files stay where they are).
+    fn link_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Link folder".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dirs))) = rx.await else { return };
+            this.update(cx, |h, cx| {
+                for dir in dirs {
+                    if h.apply(|l| l.link_folder(&dir), cx).is_some() {
+                        let name = Location::Linked(dir.canonicalize().unwrap_or(dir)).label();
+                        h.go(View::Project(name), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn start_rename(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
         let current = match &target {
             RenameTarget::File(p) => p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -571,6 +595,8 @@ impl Home {
         self.menu = None;
         match cmd {
             Cmd::Open { path, new_tab } => cx.emit(HomeEvent::Open { path, new_tab }),
+            Cmd::OpenInWindow(path) => cx.emit(HomeEvent::OpenInWindow(path)),
+            Cmd::LinkFolder => self.link_folder(cx),
             Cmd::Rename(p) => {
                 self.selected = Some(p.clone());
                 self.start_rename(RenameTarget::File(p), window, cx);
@@ -797,7 +823,21 @@ impl Home {
                             .justify_between()
                             .pr(px(12.))
                             .child(heading("Projects"))
-                            .child(svg_button("new-project", ICON_PLUS).on_click(cx.listener(|this, _, window, cx| this.start_new_project(window, cx)))),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        svg_button("link-folder", ICON_LINK)
+                                            .tooltip(|_, cx| cx.new(|_| crate::widgets::Tooltip("Link folder…".into())).into())
+                                            .on_click(cx.listener(|this, _, window, cx| this.run(Cmd::LinkFolder, window, cx))),
+                                    )
+                                    .child(
+                                        svg_button("new-project", ICON_PLUS)
+                                            .tooltip(|_, cx| cx.new(|_| crate::widgets::Tooltip("New project".into())).into())
+                                            .on_click(cx.listener(|this, _, window, cx| this.start_new_project(window, cx))),
+                                    ),
+                            ),
                     )
                     .child(projects),
             )
@@ -963,6 +1003,9 @@ impl Home {
                 d.child(svg_button("project-menu", ICON_MORE).on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, project_menu(&p), cx))))
             })
             .child(div().flex_1())
+            .when(self.view == View::AllProjects, |d| {
+                d.child(button("link-folder-btn", "Link folder…", false).on_click(cx.listener(|this, _, window, cx| this.run(Cmd::LinkFolder, window, cx))))
+            })
             .child(button("import", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import(cx))))
             .child(button("open", "Open…", false).on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenDialog))))
             .child(button("new-file", "New design file", true).on_click(cx.listener(|this, _, _, cx| this.new_file(cx))))

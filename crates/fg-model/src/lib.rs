@@ -101,23 +101,22 @@ impl JsonSchema for NodeId {
 pub enum NodeKind {
     Document,
     Page,
-    /// Container with its own fill/stroke; clips its children by default.
+    /// Container with fills/strokes; clips children by default.
     Frame,
-    /// Logical container without visuals of its own.
+    /// Container without visuals.
     Group,
-    /// Main component: a frame whose content is mirrored by its instances.
+    /// Main component, mirrored by its instances.
     Component,
-    /// Set of variant components (children are COMPONENTs named like "size=lg, state=hover").
+    /// Variants: COMPONENT children named like "size=lg, state=hover".
     ComponentSet,
-    /// Copy of a component that stays in sync with it (except overridden properties).
+    /// Synced copy of a component (local changes are overrides).
     Instance,
     Rectangle,
     Ellipse,
     Text,
-    /// Free-form shape made of `vector_paths` (pen tool, icons, flattened shapes).
+    /// Shape made of `vector_paths`.
     Vector,
-    /// Combines its children's shapes (union, subtract, intersect, exclude) into one shape
-    /// painted with its own fills and strokes.
+    /// Combines its children's shapes; painted with its own fills/strokes.
     BooleanOperation,
 }
 

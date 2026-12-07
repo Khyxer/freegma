@@ -107,7 +107,7 @@ impl Editor {
     }
 
     /// Deletes the recovery copy of the current document (saved or discarded).
-    fn drop_recovery(&mut self) {
+    pub(crate) fn drop_recovery(&mut self) {
         if let Some(rec) = recovery_path(self.path.as_deref()) {
             std::fs::remove_file(rec).ok();
         }

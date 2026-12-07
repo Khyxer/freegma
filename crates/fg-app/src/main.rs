@@ -9,6 +9,7 @@
 //! selection · Ctrl while dragging disables snapping.
 //! Keys: Ctrl+Z / Ctrl+Shift+Z undo/redo · Delete · Enter edit/enter group · Esc parent ·
 //! Shift+1 fit · Shift+0 100% · Ctrl+/- zoom.
+//! Windows: Ctrl+Shift+N new window · drag tabs to reorder · right-click a tab to move it to a new window.
 //! File: Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Shift+E export PNG ·
 //! Ctrl+Shift+C copy as PNG. Unsaved changes are copied to a recovery file every few seconds.
 
@@ -44,8 +45,8 @@ mod vector_edit;
 mod widgets;
 mod workspace;
 
-use workspace::Workspace;
-use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use workspace::Windows;
+use gpui::App;
 use gpui_platform::application;
 
 fn main() {
@@ -61,18 +62,15 @@ fn main() {
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("couldn't load UI fonts: {e}");
         }
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
-            |window, cx| {
-                let view = cx.new(|cx| Workspace::new(path.clone(), cx));
-                let v = view.clone();
-                window.on_window_should_close(cx, move |window, cx| v.update(cx, |w, cx| w.should_close(window, cx)));
-                view
-            },
-        )
-        .expect("open window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        Windows::init(cx);
+        workspace::open_window(workspace::WindowInit::Home(path.clone()), cx);
+        // The app lives while it has windows (Ctrl+Shift+N opens more).
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

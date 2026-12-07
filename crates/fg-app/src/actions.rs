@@ -63,6 +63,7 @@ pub(crate) enum Action {
     NextTab,
     PrevTab,
     GoHome,
+    NewWindow,
 }
 
 /// A key binding: modifiers plus the key name GPUI reports.
@@ -80,7 +81,7 @@ const fn k(ctrl: bool, shift: bool, alt: bool, key: &'static str) -> Option<Keys
 
 impl Action {
     /// Actions without parameters (the ones a key can trigger).
-    pub const ALL: [Action; 48] = [
+    pub const ALL: [Action; 49] = [
         Action::Undo,
         Action::Redo,
         Action::Copy,
@@ -125,6 +126,7 @@ impl Action {
         Action::Save,
         Action::SaveAs,
         Action::Export,
+        Action::NewWindow,
         Action::CloseTab,
         Action::NextTab,
         Action::PrevTab,
@@ -186,6 +188,7 @@ impl Action {
             Action::NextTab => "Next tab",
             Action::PrevTab => "Previous tab",
             Action::GoHome => "Go to file browser",
+            Action::NewWindow => "New window",
         }
     }
 
@@ -240,6 +243,7 @@ impl Action {
             Action::PlaceImage => k(true, true, false, "k"),
             Action::RenamePage(_) | Action::DeletePage(_) | Action::DuplicatePage(_) | Action::OpenRecent(_) | Action::GoHome => None,
             Action::CloseTab => k(true, false, false, "w"),
+            Action::NewWindow => k(true, true, false, "n"),
             Action::NextTab => k(true, false, false, "tab"),
             Action::PrevTab => k(true, true, false, "tab"),
         }
@@ -431,6 +435,7 @@ impl Editor {
             Action::NextTab => cx.emit(crate::editor::EditorEvent::SwitchTab(1)),
             Action::PrevTab => cx.emit(crate::editor::EditorEvent::SwitchTab(-1)),
             Action::GoHome => cx.emit(crate::editor::EditorEvent::GoHome),
+            Action::NewWindow => cx.emit(crate::editor::EditorEvent::NewWindow),
             Action::Save => self.save(cx),
             Action::SaveAs => self.save_as(cx),
             Action::Export => self.export_selection(cx),

@@ -81,6 +81,8 @@ pub enum EditorEvent {
     /// Ctrl+Tab / Ctrl+Shift+Tab.
     SwitchTab(isize),
     GoHome,
+    /// Ctrl+Shift+N.
+    NewWindow,
     /// The document was written to `path` (for thumbnails and the file browser).
     Saved { path: PathBuf, doc: Document },
 }

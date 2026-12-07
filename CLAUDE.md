@@ -120,12 +120,21 @@ crates/
   pestaña por archivo. El editor pide cosas al workspace con `EditorEvent` (Open, NewFile, OpenDialog,
   CloseTab, SwitchTab, GoHome, Saved). Los archivos de la biblioteca se guardan solos (`autosave`: tras
   1 s sin cambios, en segundo plano); los de fuera siguen con Ctrl+S. Tras cada guardado se regenera la
-  miniatura. Ctrl+N crea en Drafts y abre pestaña, Ctrl+W cierra, Ctrl+Tab cambia. El socket en vivo
-  es del workspace y apunta a la pestaña activa (con la Home visible, los comandos de documento dan
-  error). Agentes: herramienta MCP `files` (list/open/create/create_project/rename/duplicate/move/
-  trash/restore/star) en `fg-mcp/src/files.rs`, y el comando `open_file` (lo atienden la app, que abre
-  pestaña, o el servidor headless, que cambia de archivo). Los recientes del menú File salen de la
-  biblioteca (`recent.rs`).
+  miniatura. Ctrl+N crea en Drafts y abre pestaña, Ctrl+W cierra, Ctrl+Tab cambia. Las pestañas se
+  reordenan arrastrando (`TabDrag`, `moved_index`) y tienen menú (cerrar, cerrar las demás, mover a
+  ventana nueva). "Link folder…" (botón de enlace junto a Projects y en All projects) vincula una
+  carpeta externa como proyecto; "Remove linked folder" la desvincula. Agentes: herramienta MCP `files`
+  (list/open/create/create_project/rename/duplicate/move/trash/restore/star/link) en
+  `fg-mcp/src/files.rs`, y el comando `open_file` (lo atienden la app, que abre pestaña, o el servidor
+  headless, que cambia de archivo). Los recientes del menú File salen de la biblioteca (`recent.rs`).
+- **Varias ventanas:** cada ventana es un `Workspace`; lo compartido vive en el global `Windows`
+  (`workspace.rs`): la biblioteca (`Rc<RefCell<Library>>`), la lista de ventanas, la última enfocada
+  (`observe_window_activation`) y el socket en vivo (uno por app, `live::start(&mut App)`; los comandos
+  van a la pestaña activa de la última ventana enfocada; con la Home visible dan error). Ctrl+Shift+N
+  abre ventana, "Open in new window" en el menú de archivos, "Move to new window" en el de pestañas (el
+  `Entity<Editor>` se muda tal cual: conserva undo, selección y cámara). Abrir un archivo que ya está en
+  otra ventana trae esa ventana al frente. Cerrar una ventana guarda los archivos de la biblioteca,
+  pregunta por los de fuera y la app sale al cerrar la última.
 - **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
   offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
   regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
@@ -198,9 +207,12 @@ crates/
 - **Esquemas MCP:** las descripciones que ven los agentes salen de los doc comments (`props!`,
   `commands.rs`). `Paint`, `Effect`, `NodeSpec` y `UpdateSpec` tienen `JsonSchema` escrito a mano
   para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
-  `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`; ojo: requiere
-  `#[tool_handler(router = self.tool_router)]`, el default de rmcp reconstruye el router sin compactar).
-  Al agregar campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~50 KB hoy, con export/import, save y guías).
+  `fg-mcp/src/schema.rs` compacta todas las tools (quita `format`/`title`/`$schema` y cotas de enteros,
+  `[T, null]` → `T`, `anyOf [X, null]` → `X`, `oneOf` de constantes con descripción → un `enum` con las
+  notas, inlinea `$defs` usados una vez; ojo: requiere `#[tool_handler(router = self.tool_router)]`, el
+  default de rmcp reconstruye el router sin compactar). Las descripciones de `props!` son cortas a
+  propósito (nada de "Text only:", ni repetir lo que dice el nombre). Al agregar campos, revisa el tamaño
+  con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~44 KB hoy, `create_nodes` ~14,5 KB).
 
 ## Mapa rápido de archivos
 
@@ -344,6 +356,12 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      imagen en CROP (mover, escalar, Shift).
    - exportación: panel Export (filas de export_settings, "+", formatos, carpeta con varias), sección
      Code (CSS/TW, copiar), pegar texto SVG y soltar archivos .svg.
+   - **varias ventanas y pestañas** (nuevo): Ctrl+Shift+N (desde la Home y desde un archivo), arrastrar
+     pestañas para reordenar (también al hueco del final), clic derecho en una pestaña (cerrar, cerrar las
+     demás, mover a ventana nueva), "Open in new window" en el menú de un archivo, abrir en una ventana un
+     archivo que está en otra (debe saltar a esa), cerrar ventanas (sale al cerrar la última), que el
+     socket siga a la ventana enfocada; "Link folder…" (botón de enlace junto a Projects, botón en All
+     projects) y "Remove linked folder".
    - **file browser y pestañas** (lo más importante): `freegma` sin argumentos abre la Home; crear
      archivo, abrir (doble clic, Ctrl+clic = pestaña nueva), renombrar (F2), duplicar, mover a proyecto
      (menú y arrastrando a la barra lateral), favoritos, papelera (restaurar, borrar, vaciar), crear/
@@ -358,7 +376,8 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
    (Las listas de texto quedan pendientes: Parley solo tiene una sangría por layout.)
 
 Hoja de ruta a 100 % (en orden):
-1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendiente: multi-ventana.
+1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Multi-ventana hecha el
+   2026-12-07 (falta prueba a mano).
 2. ~~Texto: fuentes del sistema, estilos mixtos, decoración/caso~~ (hecho el 2026-12-07, falta prueba
    a mano). paragraph_spacing/indent y estilo pendiente hechos. Pendiente: listas.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
@@ -385,10 +404,11 @@ Deuda conocida:
   exportar una página da fondo transparente; el panel solo ofrece escalas (WIDTH/HEIGHT por API) y no
   edita el sufijo. Import SVG: pierde sombras interiores, spread, máscaras SVG, patrones y filtros
   complejos; el texto llega como vectores y el fondo/clip de un frame como VECTOR + máscara.
-- Biblioteca: la Home no se ha visto en pantalla (el agente que la escribió se cortó por límite de uso;
-  la terminé de integrar sin prueba visual); las pestañas no se pueden reordenar arrastrando; no hay
-  "vincular carpeta" en la UI (solo `Library::link_folder`); `tools/list` del MCP ya pesa ~55 KB
-  (`create_nodes` ~22 KB: compactar). Una sola ventana.
+- Biblioteca y ventanas: la Home, el arrastre de pestañas, su menú, "Link folder…" y las ventanas
+  nuevas no se han visto en pantalla (sin inyección de mouse y la captura se niega si el usuario usa
+  otra ventana). Las pestañas no se pueden arrastrar de una ventana a otra (GPUI no cruza ventanas
+  con drag; usar "Move to new window"). En Wayland la posición de las ventanas nuevas la decide el
+  compositor (el desplazamiento en cascada solo vale en X11).
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
 - Panel de capas, menú contextual, alinear y radios: sin probar a mano (las capturas se bloquean
@@ -397,9 +417,8 @@ Deuda conocida:
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa ~43 KB (bajó de 50 KB; +2 KB por reorder/align/distribute y radios, +4 KB
-  por texto: list_fonts, set_text_style y los esquemas compactos de rangos). Lo que más pesa ahora es `create_nodes`
-  (~15 KB, el esquema completo de propiedades) y `NodeKind` con sus descripciones.
+- `tools/list` del MCP pesa ~44 KB (bajó de 55 KB con `schema.rs` y descripciones más cortas). Lo que
+  más pesa sigue siendo `create_nodes` (~14,5 KB: propiedades, `Paint`, efectos).
 - Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un

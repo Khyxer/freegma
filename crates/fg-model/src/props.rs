@@ -98,122 +98,102 @@ macro_rules! props {
 }
 
 props! {
-    /// Layer name shown in the layers panel.
     name: String = String::new(),
-    /// Hidden layers are not rendered.
     visible: bool = true,
-    /// Locked layers can't be selected on the canvas.
+    /// Locked: not selectable on the canvas.
     locked: bool = false,
-    /// X position relative to the parent, in pixels.
+    /// Relative to the parent.
     x: f64 = 0.0,
-    /// Y position relative to the parent, in pixels.
     y: f64 = 0.0,
-    /// Width in pixels.
     width: f64 = 100.0,
-    /// Height in pixels.
     height: f64 = 100.0,
-    /// Rotation in degrees, clockwise, around the layer's center.
+    /// Degrees, clockwise, around the center.
     rotation: f64 = 0.0,
-    /// Layer opacity, 0..1. Applies to the layer and all its children.
+    /// 0..1, includes children.
     opacity: f64 = 1.0,
-    /// How the layer blends with what's behind it. PASS_THROUGH (groups/frames) lets children blend individually; for other layers it equals NORMAL.
+    /// PASS_THROUGH (groups/frames) lets children blend individually.
     blend_mode: BlendMode = BlendMode::PassThrough,
-    /// Fill paints, bottom to top. A color string like "#FF0000" is accepted as a solid paint.
+    /// Bottom to top; "#FF0000" = solid paint.
     fills: Vec<Paint> = Vec::new(),
-    /// Stroke paints, bottom to top.
     strokes: Vec<Paint> = Vec::new(),
-    /// Shadows and blurs, e.g. [{"type":"DROP_SHADOW","color":"#00000040","offset":{"x":0,"y":4},"radius":8}].
     effects: Vec<Effect> = Vec::new(),
-    /// Stroke thickness in pixels.
     stroke_weight: f64 = 1.0,
-    /// Where the stroke sits relative to the outline.
     stroke_align: StrokeAlign = StrokeAlign::Inside,
-    /// Line ends of open paths.
     stroke_cap: StrokeCap = StrokeCap::None,
-    /// How stroke corners are drawn.
     stroke_join: StrokeJoin = StrokeJoin::Miter,
-    /// Dashes: alternating dash and gap lengths in pixels, e.g. [4, 4]. Empty = solid.
+    /// Dash and gap lengths, e.g. [4, 4]. Empty = solid.
     dash_pattern: Vec<f64> = Vec::new(),
-    /// BOOLEAN_OPERATION only: how the children's shapes combine.
+    /// BOOLEAN_OPERATION only.
     boolean_operation: BooleanOperation = BooleanOperation::Union,
-    /// Masks the layers above it in the same parent to its shape; the mask itself isn't drawn.
+    /// Clips the layers above it in the same parent to its shape; not drawn itself.
     is_mask: bool = false,
-    /// Vectors only: the shape's paths.
+    /// VECTOR only.
     vector_paths: Vec<crate::VectorPath> = Vec::new(),
-    /// Corner radius in pixels (rectangles and frames). Setting it resets the per-corner radii.
+    /// Setting it resets the per-corner radii.
     corner_radius: f64 = 0.0,
-    /// Per-corner radii (Figma's topLeftRadius…); null = corner_radius.
+    /// Per-corner radii; null = corner_radius.
     top_left_radius: Option<f64> = None,
     top_right_radius: Option<f64> = None,
     bottom_right_radius: Option<f64> = None,
     bottom_left_radius: Option<f64> = None,
-    /// Frames only: hide children outside the frame bounds.
     clips_content: bool = false,
-    /// Text only: the text content.
+    /// TEXT content.
     characters: String = String::new(),
-    /// Text only: font family name, e.g. "Inter".
+    /// e.g. "Inter" (see list_fonts).
     font_family: String = "Inter".into(),
-    /// Text only: font size in pixels.
     font_size: f64 = 16.0,
-    /// Text only: font weight, 100..900 (400 regular, 700 bold).
+    /// 100..900 (400 regular, 700 bold).
     font_weight: u16 = 400,
-    /// Text only: italic style (synthesized when the family has no italic).
     italic: bool = false,
-    /// Text only: line height in pixels; null means automatic.
+    /// Pixels; null = auto.
     line_height: Option<f64> = None,
-    /// Text only: extra spacing between letters, in pixels.
     letter_spacing: f64 = 0.0,
-    /// Text only: extra space after each paragraph (a line ending in a newline), in pixels.
+    /// Extra space after each paragraph.
     paragraph_spacing: f64 = 0.0,
-    /// Text only: indent of the first line of each paragraph, in pixels.
+    /// First-line indent of each paragraph.
     paragraph_indent: f64 = 0.0,
-    /// Text only: underline or strikethrough.
     text_decoration: crate::TextDecoration = crate::TextDecoration::None,
-    /// Text only: shown letter case (the characters themselves don't change).
+    /// Display case; characters don't change.
     text_case: crate::TextCase = crate::TextCase::Original,
-    /// Text only: style overrides for character ranges ("mixed styles"): [{"start":0,"end":5,"font_weight":700,"fills":["#FF0000"]}]. start/end are character indices (end exclusive); a range may set font_family, font_size, font_weight, italic, letter_spacing, text_decoration, text_case, fills. Prefer set_text_style to edit them; they follow edits of characters automatically.
+    /// Mixed styles by character index (end exclusive), e.g. [{"start":0,"end":5,"font_weight":700,"fills":["#FF0000"]}]. Prefer set_text_style; ranges follow edits of characters.
     text_style_ranges: Vec<crate::TextStyleRange> = Vec::new(),
-    /// Text only: horizontal alignment inside the text box.
     text_align: TextAlign = TextAlign::Left,
-    /// Text only: how the text box sizes itself to its content.
     text_auto_resize: TextAutoResize = TextAutoResize::WidthAndHeight,
-    /// Frames only: auto layout direction. NONE = children are positioned freely by x/y.
+    /// Auto layout direction (frames). NONE = free x/y.
     layout_mode: LayoutMode = LayoutMode::None,
-    /// Auto layout: gap between children, in pixels.
+    /// Auto layout gap.
     item_spacing: f64 = 0.0,
-    /// Auto layout: inner padding, in pixels.
     padding_left: f64 = 0.0,
     padding_right: f64 = 0.0,
     padding_top: f64 = 0.0,
     padding_bottom: f64 = 0.0,
-    /// Auto layout: distribution along the layout direction.
+    /// Along the layout direction.
     primary_axis_align_items: PrimaryAlign = PrimaryAlign::Min,
-    /// Auto layout: alignment across the layout direction.
+    /// Across the layout direction.
     counter_axis_align_items: CounterAlign = CounterAlign::Min,
-    /// Width behavior. HUG: fit content (auto layout frames, text). FILL: stretch to the auto layout parent. FIXED: use width.
+    /// HUG: fit content (auto layout frames, text). FILL: stretch in the auto layout parent. FIXED: width.
     layout_sizing_horizontal: LayoutSizing = LayoutSizing::Fixed,
-    /// Height behavior (see layout_sizing_horizontal).
     layout_sizing_vertical: LayoutSizing = LayoutSizing::Fixed,
-    /// Children of auto layout frames: ABSOLUTE opts out of the flow (keeps its x/y).
+    /// ABSOLUTE: out of the auto layout flow, keeps x/y.
     layout_positioning: LayoutPositioning = LayoutPositioning::Auto,
-    /// Auto layout (HORIZONTAL, fixed width): WRAP flows children onto new rows.
+    /// WRAP: new rows (HORIZONTAL, fixed width).
     layout_wrap: LayoutWrap = LayoutWrap::NoWrap,
-    /// Auto layout with WRAP: gap between rows, in pixels.
+    /// Gap between wrapped rows.
     counter_axis_spacing: f64 = 0.0,
-    /// Auto layout with WRAP: AUTO packs rows at the top; SPACE_BETWEEN spreads them.
+    /// Wrapped rows: AUTO packs at the top, SPACE_BETWEEN spreads.
     counter_axis_align_content: AlignContent = AlignContent::Auto,
-    /// Size limits for auto layout frames and their children (null = none).
+    /// Auto layout size limits (null = none).
     min_width: Option<f64> = None,
     max_width: Option<f64> = None,
     min_height: Option<f64> = None,
     max_height: Option<f64> = None,
-    /// How the layer follows its frame when the frame is resized (not in auto layout).
+    /// How the layer follows its resized frame (outside auto layout).
     constraints: Constraints = Constraints::default(),
-    /// Frames: column/row/grid guides, e.g. [{"pattern":"COLUMNS","count":12,"gutter_size":20,"offset":0,"alignment":"STRETCH"}].
+    /// Frames, e.g. [{"pattern":"COLUMNS","count":12,"gutter_size":20}].
     layout_grids: Vec<LayoutGrid> = Vec::new(),
-    /// Pages: ruler guides, e.g. [{"axis":"X","offset":120}] (X = vertical line at x = offset).
+    /// Pages: ruler guides, e.g. [{"axis":"X","offset":120}].
     guides: Vec<Guide> = Vec::new(),
-    /// Instances only: the main component they mirror. Changing it swaps the instance to another component.
+    /// INSTANCE's main component; changing it swaps.
     component_id: Option<crate::NodeId> = None,
     /// Inside instances (managed by Freegma): the node in the main component this layer mirrors.
     component_source: Option<crate::NodeId> = None,
@@ -221,19 +201,16 @@ props! {
     overridden: Vec<String> = Vec::new(),
     /// Components and component sets: properties exposed to instances (managed via add_component_property).
     component_properties: Vec<ComponentProperty> = Vec::new(),
-    /// Paint style that sets fills (see list_styles).
+    /// Style ids: see list_styles.
     fill_style_id: Option<crate::NodeId> = None,
-    /// Paint style that sets strokes.
     stroke_style_id: Option<crate::NodeId> = None,
-    /// Effect style that sets effects.
     effect_style_id: Option<crate::NodeId> = None,
-    /// Text only: text style that sets the font properties.
     text_style_id: Option<crate::NodeId> = None,
-    /// Variables bound to properties (see bind_variable), e.g. {"fills.0": "1:5", "item_spacing": "1:6"}.
+    /// e.g. {"fills.0": "1:5", "item_spacing": "1:6"} (see bind_variable).
     bound_variables: std::collections::BTreeMap<String, crate::NodeId> = Default::default(),
-    /// Exports (Figma exportSettings): [{"format":"PNG","suffix":"@2x","constraint":{"type":"SCALE","value":2}}]. Formats PNG, JPG, SVG, PDF; constraint SCALE, WIDTH or HEIGHT.
+    /// e.g. [{"format":"PNG","suffix":"@2x","constraint":{"type":"SCALE","value":2}}].
     export_settings: Vec<crate::ExportSetting> = Vec::new(),
-    /// Variable mode per collection for this layer and its children, e.g. {"Theme": "Dark"}.
+    /// Mode per collection, inherited, e.g. {"Theme": "Dark"}.
     explicit_variable_modes: std::collections::BTreeMap<String, String> = Default::default(),
 }
 
@@ -350,7 +327,7 @@ pub enum GridAlignment {
     Stretch,
 }
 
-/// Guide axis: X is a vertical line (constant x), Y a horizontal one.
+/// X: vertical line at x = offset; Y: horizontal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum GuideAxis {
     #[default]
@@ -358,7 +335,6 @@ pub enum GuideAxis {
     Y,
 }
 
-/// A ruler guide of a page (Figma's Guide).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Guide {
     pub axis: GuideAxis,
@@ -378,10 +354,8 @@ fn default_gutter() -> f64 {
     20.0
 }
 
-/// A layout grid of a frame (Figma's LayoutGrid). COLUMNS/ROWS: `count` bands
-/// separated by `gutter_size`; with STRETCH they fill the frame minus `offset`
-/// on both sides, otherwise each is `section_size` wide and aligned MIN/CENTER/MAX
-/// (offset from that side). GRID: square cells of `section_size`.
+/// COLUMNS/ROWS: `count` bands with `gutter_size` between; STRETCH fills the frame minus `offset`,
+/// otherwise bands are `section_size` wide, aligned MIN/CENTER/MAX. GRID: square cells of `section_size`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LayoutGrid {
     pub pattern: GridPattern,
@@ -680,7 +654,7 @@ impl JsonSchema for Paint {
                     "properties": {
                         "type": {"const": "SOLID"},
                         "color": color,
-                        "opacity": {"type": "number", "description": "0..1, multiplied with the color's alpha. Default 1."},
+                        "opacity": {"type": "number", "description": "0..1, times the color's alpha."},
                         "visible": {"type": "boolean"}
                     },
                     "required": ["type", "color"],
@@ -694,9 +668,9 @@ impl JsonSchema for Paint {
                         "gradient_stops": {"type": "array", "items": stop},
                         "gradient_transform": {
                             "type": "array",
-                            "description": "2x3 matrix [[a,c,e],[b,d,f]] mapping the layer's box (0..1 on both axes) to gradient space. Default identity [[1,0,0],[0,1,0]] (left to right). Top to bottom: [[0,1,0],[-1,0,1]]. Right to left: [[-1,0,1],[0,-1,1]]. Bottom to top: [[0,-1,1],[1,0,0]]."
+                            "description": "[[a,c,e],[b,d,f]] from the layer's 0..1 box to gradient space. Default [[1,0,0],[0,1,0]] (left to right); top to bottom [[0,1,0],[-1,0,1]]; right to left [[-1,0,1],[0,-1,1]]; bottom to top [[0,-1,1],[1,0,0]]."
                         },
-                        "opacity": {"type": "number", "description": "0..1. Default 1."},
+                        "opacity": {"type": "number"},
                         "visible": {"type": "boolean"}
                     },
                     "required": ["type", "gradient_stops"],
@@ -837,13 +811,13 @@ impl JsonSchema for Effect {
         let vector = g.subschema_for::<Vector>();
         schemars::json_schema!({
             "type": "object",
-            "description": "DROP_SHADOW: behind the layer, shaped by its content. INNER_SHADOW: inside the shape, above fills. LAYER_BLUR: blurs the layer. BACKGROUND_BLUR: blurs what's behind (stored, not rendered yet). Shadow defaults: color \"#00000040\", offset {\"x\":0,\"y\":4}; offsets are in page space.",
+            "description": "Shadow or blur, e.g. {\"type\":\"DROP_SHADOW\",\"color\":\"#00000040\",\"offset\":{\"x\":0,\"y\":4},\"radius\":8} (the shadow defaults; offsets in page space). BACKGROUND_BLUR isn't rendered yet.",
             "properties": {
                 "type": {"enum": ["DROP_SHADOW", "INNER_SHADOW", "LAYER_BLUR", "BACKGROUND_BLUR"]},
-                "radius": {"type": "number", "description": "Blur radius in px (CSS blur convention). Default 4."},
+                "radius": {"type": "number", "description": "CSS blur radius. Default 4."},
                 "color": color,
                 "offset": vector,
-                "spread": {"type": "number", "description": "Shadows only: grows/shrinks the shadow shape (not for text or groups). Default 0."},
+                "spread": {"type": "number", "description": "Shadows: grows the shape (not text/groups)."},
                 "visible": {"type": "boolean"}
             },
             "required": ["type"],

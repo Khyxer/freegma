@@ -1,12 +1,13 @@
 //! Live socket: lets agents (via `fg mcp --live`) and scripts drive the open
 //! document. Connections are served on background threads; every command is
-//! executed on the UI thread through the editor, so changes show up live.
+//! executed on the UI thread by the most recently focused window (its active
+//! tab), so changes show up live. One socket serves every window of the app.
 
-use crate::workspace::Workspace;
+use crate::workspace::Windows;
 use fg_api::live::{LiveRequest, LiveResponse, socket_path};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::Context;
+use gpui::App;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -22,14 +23,14 @@ impl Drop for SocketGuard {
     }
 }
 
-pub fn start(cx: &mut Context<Workspace>) -> Result<SocketGuard, String> {
+pub fn start(cx: &mut App) -> Result<SocketGuard, String> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     if path.exists() {
         if UnixStream::connect(&path).is_ok() {
-            return Err("another Freegma window is already serving agents".into());
+            return Err("another Freegma instance is already serving agents".into());
         }
         std::fs::remove_file(&path).ok(); // stale socket from a crash
     }
@@ -46,10 +47,13 @@ pub fn start(cx: &mut Context<Workspace>) -> Result<SocketGuard, String> {
         })
         .map_err(|e| e.to_string())?;
 
-    cx.spawn(async move |this, cx| {
+    cx.spawn(async move |cx| {
         while let Some((req, reply)) = rx.next().await {
             let id = req.id;
-            let Ok(result) = this.update(cx, |w, cx| w.execute_remote(req, cx)) else { break };
+            let result = cx.update(|cx| match Windows::target(cx) {
+                Some(w) => w.update(cx, |w, cx| w.execute_remote(req, cx)),
+                None => Err("No Freegma window is open".into()),
+            });
             reply.send(LiveResponse::from_result(id, result)).ok();
         }
     })

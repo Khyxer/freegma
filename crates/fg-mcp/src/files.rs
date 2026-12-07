@@ -21,6 +21,7 @@ pub enum FilesAction {
     Trash,
     Restore,
     Star,
+    Link,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -41,7 +42,8 @@ pub enum Scope {
 pub struct FilesParams {
     /// open: work on `path` (no path: which file is open). create: new file in `project` (default
     /// Drafts) named `name`. rename: file `path` or `project` to `name`. move: `path` to `project`
-    /// ("Drafts"). trash: `path` or `project`. restore: trash `id`. star: `path`, `starred`.
+    /// ("Drafts"). trash: `path` or `project` (a linked folder is only unlinked). restore: trash `id`. star: `path`, `starred`.
+    /// link: show the folder `path` as a project, files staying where they are.
     pub action: Option<FilesAction>,
     /// For list (default recents). "projects" lists projects; "trash" the trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +137,12 @@ pub fn run(p: &FilesParams) -> anyhow::Result<Value> {
             },
             (None, None) => anyhow::bail!("pass \"path\" (a file) or \"project\""),
         },
+        FilesAction::Link => {
+            let dir = Path::new(need(&p.path, "path")?);
+            lib.link_folder(dir)?;
+            let dir = dir.canonicalize()?;
+            json!({"linked": dir.display().to_string(), "project": Location::Linked(dir).label()})
+        }
         FilesAction::Restore => json!({"restored": lib.restore(need(&p.id, "id")?)?.display().to_string()}),
         FilesAction::Star => {
             let path = Path::new(need(&p.path, "path")?);
