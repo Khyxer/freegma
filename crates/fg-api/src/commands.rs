@@ -140,6 +140,25 @@ pub struct GroupNodesParams {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BooleanOperationParams {
+    /// Sibling shapes to combine (same parent), bottom to top as in the layer order.
+    pub ids: Vec<NodeRef>,
+    /// UNION (default), SUBTRACT (bottom minus the rest), INTERSECT or EXCLUDE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<fg_model::BooleanOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FlattenNodesParams {
+    /// Shapes, vectors, boolean operations or groups to turn into VECTOR layers (ids are kept).
+    pub ids: Vec<NodeRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UngroupNodesParams {
     /// Groups or frames to dissolve; their children move to the parent, keeping their position.
     pub ids: Vec<NodeRef>,
@@ -341,7 +360,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
             "type": "object",
             "properties": {"command": {"type": "string", "enum": [
                 "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
-                "group_nodes", "ungroup_nodes", "create_component", "create_instance", "detach_instance",
+                "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
                 "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
@@ -366,6 +385,8 @@ pub enum Command {
     DuplicateNodes(DuplicateNodesParams),
     GroupNodes(GroupNodesParams),
     UngroupNodes(UngroupNodesParams),
+    BooleanOperation(BooleanOperationParams),
+    FlattenNodes(FlattenNodesParams),
     CreateComponent(CreateComponentParams),
     CreateInstance(CreateInstanceParams),
     DetachInstance(InstanceIdsParams),
@@ -399,6 +420,8 @@ impl Command {
                 | Command::DuplicateNodes(_)
                 | Command::GroupNodes(_)
                 | Command::UngroupNodes(_)
+                | Command::BooleanOperation(_)
+                | Command::FlattenNodes(_)
                 | Command::CreateComponent(_)
                 | Command::CreateInstance(_)
                 | Command::DetachInstance(_)
@@ -427,6 +450,8 @@ impl Command {
             Command::DuplicateNodes(_) => "duplicate_nodes",
             Command::GroupNodes(_) => "group_nodes",
             Command::UngroupNodes(_) => "ungroup_nodes",
+            Command::BooleanOperation(_) => "boolean_operation",
+            Command::FlattenNodes(_) => "flatten_nodes",
             Command::CreateComponent(_) => "create_component",
             Command::CreateInstance(_) => "create_instance",
             Command::DetachInstance(_) => "detach_instance",

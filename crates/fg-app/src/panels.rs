@@ -36,6 +36,7 @@ fn kind_glyph(kind: NodeKind) -> &'static str {
         NodeKind::Rectangle => "□",
         NodeKind::Ellipse => "○",
         NodeKind::Vector => "✎",
+        NodeKind::BooleanOperation => "◩",
         NodeKind::Text => "T",
         NodeKind::Page | NodeKind::Document => "",
     }
@@ -204,7 +205,7 @@ impl Editor {
                                     }))
                                 }),
                         )
-                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) { COMPONENT } else { TEXT_MUTED })).child(kind_glyph(n.kind)))
+                        .child(div().w(px(14.)).text_color(rgb(if matches!(n.kind, NodeKind::Component | NodeKind::Instance | NodeKind::ComponentSet) { COMPONENT } else { TEXT_MUTED })).child(if n.props.is_mask { "◐" } else { kind_glyph(n.kind) }))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(n.props.name.clone())))
                         .child(
                             div()
@@ -724,6 +725,24 @@ impl Editor {
                 panel = panel.child(self.component_section(n, cx));
                 panel = panel.child(self.component_properties_section(n, window, cx));
                 panel = panel.child(self.auto_layout_section(n, window, cx));
+                if n.kind == NodeKind::BooleanOperation {
+                    let mut ops = div().flex().gap(px(2.)).flex_1();
+                    for op in ["UNION", "SUBTRACT", "INTERSECT", "EXCLUDE"] {
+                        let active = serde_json::to_value(n.props.boolean_operation).ok().and_then(|v| v.as_str().map(String::from)).as_deref() == Some(op);
+                        let label = match op { "UNION" => "Union", "SUBTRACT" => "Subtract", "INTERSECT" => "Intersect", _ => "Exclude" };
+                        ops = ops.child(toggle(format!("bool-{op}"), label, active).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "boolean_operation": op}]}), cx);
+                        })));
+                    }
+                    panel = panel.child(section().child(header("Boolean")).child(ops));
+                }
+                if n.props.is_mask {
+                    panel = panel.child(section().child(header("Mask").child(
+                        toggle("unmask", "Release mask", false).flex_none().px(px(6.)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "is_mask": false}]}), cx);
+                        })),
+                    )));
+                }
 
                 if n.kind == NodeKind::Text {
                     let family = self.field("font_family", p.font_family.clone(), window, cx);
@@ -767,6 +786,18 @@ impl Editor {
                 let all_components = many.iter().all(|n| n.kind == NodeKind::Component);
                 let ids: Vec<String> = many.iter().map(|n| n.id.to_string()).collect();
                 let mut s = section().child(header("Selection")).child(div().text_color(rgb(TEXT_MUTED)).child(format!("{} layers", many.len())));
+                let same_parent = many.iter().all(|n| n.parent == many[0].parent);
+                if same_parent {
+                    let mut ops = div().flex().gap(px(2.));
+                    for op in ["UNION", "SUBTRACT", "INTERSECT", "EXCLUDE"] {
+                        let label = match op { "UNION" => "Union", "SUBTRACT" => "Subtract", "INTERSECT" => "Intersect", _ => "Exclude" };
+                        let ids = ids.clone();
+                        ops = ops.child(toggle(format!("mk-bool-{op}"), label, false).on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(json!({"command": "boolean_operation", "ids": ids, "operation": op}), cx);
+                        })));
+                    }
+                    s = s.child(ops);
+                }
                 if all_components {
                     s = s.child(toggle("combine-variants", "Combine as variants", false).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(r) = this.run(json!({"command": "combine_as_variants", "ids": ids}), cx)

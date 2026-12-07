@@ -52,6 +52,7 @@ Model
 - Colors are hex strings: "#RRGGBB" or "#RRGGBBAA". fills/strokes are arrays of paints; a bare color string is a solid paint, e.g. "fills": ["#0D99FF"].
 - Gradients: {"type":"GRADIENT_LINEAR","gradient_stops":[{"position":0,"color":"#FF3366"},{"position":1,"color":"#3366FF"}]} goes left to right; also GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND. "gradient_transform" changes the direction, e.g. top to bottom: [[0,1,0],[-1,0,1]].
 - Images: create_image places a PNG/JPEG/WebP/GIF (absolute "path" or base64 "data") as a rectangle with an IMAGE fill. For an image fill on an existing layer, add_image returns an image_hash: {"type":"IMAGE","image_hash":"…","scale_mode":"FILL"} (FILL, FIT, CROP, TILE).
+- Shapes: boolean_operation combines sibling shapes (UNION, SUBTRACT, INTERSECT, EXCLUDE) into one painted shape; flatten_nodes turns it (or any shape/group) into a VECTOR. "is_mask": true on a layer clips the layers above it in the same group/frame to its shape (the mask itself isn't drawn).
 - "effects": DROP_SHADOW / INNER_SHADOW ({"color":"#00000040","offset":{"x":0,"y":4},"radius":8,"spread":0}), LAYER_BLUR ({"radius":4}). "blend_mode" uses Figma's names (MULTIPLY, SCREEN, OVERLAY…).
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 
@@ -82,6 +83,12 @@ Working efficiently
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pixel accessor for a PNG: (x, y) -> RGBA.
+    fn image_rgba(png: &[u8]) -> impl Fn(u32, u32) -> [u8; 4] + use<> {
+        let img = image::load_from_memory(png).unwrap().into_rgba8();
+        move |x, y| img.get_pixel(x, y).0
+    }
     use fg_model::Document;
     use serde_json::json;
 
@@ -171,6 +178,57 @@ mod tests {
 
         let err = exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": "1:2", "vector_paths": [{"data": "M 0 0 Q"}]}]})).unwrap_err();
         assert!(err.to_string().contains("invalid SVG path data"), "{err}");
+    }
+
+    #[test]
+    fn booleans_flatten_and_masks() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "x": 0, "y": 0, "width": 100, "height": 100, "fills": ["#FF0000"]},
+            {"type": "ELLIPSE", "x": 25, "y": 25, "width": 50, "height": 50},
+        ]}))
+        .unwrap();
+        let r = exec(&mut e, json!({"command": "boolean_operation", "ids": ["1:2", "1:3"], "operation": "SUBTRACT"})).unwrap();
+        let b: fg_model::NodeId = r["id"].as_str().unwrap().parse().unwrap();
+        let n = e.document().get(b).unwrap().clone();
+        assert_eq!(n.kind, fg_model::NodeKind::BooleanOperation);
+        assert_eq!(n.props.name, "Subtract");
+        assert_eq!(n.props.fills, e.document().get("1:2".parse().unwrap()).unwrap().props.fills, "takes the bottom layer's paints");
+        assert!(exec(&mut e, json!({"command": "boolean_operation", "ids": ["1:2"]})).is_err());
+        // Frames can't go inside a boolean.
+        let err = exec(&mut e, json!({"command": "create_nodes", "parent": b.to_string(), "nodes": [{"type": "FRAME"}]})).unwrap_err();
+        assert!(err.to_string().contains("can't be placed inside"), "{err}");
+
+        // Pixels: red ring with a transparent hole.
+        let page = e.current_page();
+        let render = |e: &Engine| fg_render::cpu::export_png(e.document(), page, 1.0, 1000, None).unwrap();
+        let img = image_rgba(&render(&e).png);
+        assert_eq!(img(5, 50)[0], 255, "ring");
+        assert_eq!(img(50, 50)[3], 0, "hole");
+
+        // Flatten keeps the id, the outline and the paints.
+        exec(&mut e, json!({"command": "flatten_nodes", "ids": [b.to_string()]})).unwrap();
+        let n = e.document().get(b).unwrap().clone();
+        assert_eq!(n.kind, fg_model::NodeKind::Vector);
+        assert!(n.children.is_empty());
+        assert_eq!((n.props.width, n.props.height), (100.0, 100.0));
+        assert_eq!(n.props.vector_paths[0].winding_rule, fg_model::WindingRule::Evenodd);
+        let img = image_rgba(&render(&e).png);
+        assert_eq!((img(5, 50)[0], img(50, 50)[3]), (255, 0), "same look after flattening");
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(e.document().get(b).unwrap().kind, fg_model::NodeKind::BooleanOperation, "undo restores the boolean");
+        assert_eq!(e.document().get(b).unwrap().children.len(), 2);
+        exec(&mut e, json!({"command": "ungroup_nodes", "ids": [b.to_string()]})).unwrap();
+        assert!(e.document().get(b).is_none());
+
+        // A mask clips what's above it in its group.
+        exec(&mut e, json!({"command": "batch", "commands": [
+            {"command": "group_nodes", "ids": ["1:2", "1:3"]},
+            {"command": "update_nodes", "updates": [{"id": "1:3", "is_mask": false}, {"id": "1:2", "is_mask": true}]},
+        ]}))
+        .unwrap();
+        let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
+        assert!(tree.as_str().unwrap().contains("is_mask=true"), "{tree}");
     }
 
     #[test]

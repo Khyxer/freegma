@@ -116,6 +116,10 @@ props! {
     stroke_join: StrokeJoin = StrokeJoin::Miter,
     /// Dashes: alternating dash and gap lengths in pixels, e.g. [4, 4]. Empty = solid.
     dash_pattern: Vec<f64> = Vec::new(),
+    /// BOOLEAN_OPERATION only: how the children's shapes combine.
+    boolean_operation: BooleanOperation = BooleanOperation::Union,
+    /// Masks the layers above it in the same parent to its shape; the mask itself isn't drawn.
+    is_mask: bool = false,
     /// Vectors only: the shape's paths.
     vector_paths: Vec<crate::VectorPath> = Vec::new(),
     /// Corner radius in pixels (rectangles and frames).
@@ -803,6 +807,30 @@ impl BlendMode {
             BlendMode::Saturation => "Saturation",
             BlendMode::Color => "Color",
             BlendMode::Luminosity => "Luminosity",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BooleanOperation {
+    /// Everything covered by any child.
+    Union,
+    /// The bottom child minus all the others.
+    Subtract,
+    /// Only what every child covers.
+    Intersect,
+    /// What an odd number of children cover.
+    Exclude,
+}
+
+impl BooleanOperation {
+    pub fn label(self) -> &'static str {
+        match self {
+            BooleanOperation::Union => "Union",
+            BooleanOperation::Subtract => "Subtract",
+            BooleanOperation::Intersect => "Intersect",
+            BooleanOperation::Exclude => "Exclude",
         }
     }
 }

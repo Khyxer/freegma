@@ -366,7 +366,7 @@ fn refit_groups(tx: &mut Tx) -> Result<(), ApiError> {
         let mut cur = Some(id);
         while let Some(c) = cur {
             let Some(n) = tx.doc.get(c) else { break };
-            if n.kind == NodeKind::Group && !groups.contains(&c) {
+            if matches!(n.kind, NodeKind::Group | NodeKind::BooleanOperation) && !groups.contains(&c) {
                 groups.push(c);
             }
             cur = n.parent;
@@ -996,6 +996,88 @@ fn depth(doc: &Document, mut id: NodeId) -> usize {
     d
 }
 
+/// Wraps sibling nodes in a new container of `kind` that takes the top-most
+/// member's place in the stacking order. Positions on screen don't change.
+fn wrap_nodes(tx: &mut Tx, refs: &[NodeRef], kind: NodeKind, name: Option<String>) -> Result<NodeId, ApiError> {
+    let ids = refs.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+    let Some(first) = ids.first() else { return Err(ApiError::Invalid("nothing to group".into())) };
+    let parent = tx.doc.node(*first)?.parent.ok_or(fg_model::DocumentError::Root)?;
+    if enclosing_instance(tx.doc, *first).is_some() {
+        guard_structure(tx.doc, *first, "group")?;
+    }
+    if ids.iter().any(|id| tx.doc.get(*id).and_then(|n| n.parent) != Some(parent)) {
+        return Err(ApiError::Invalid("all nodes must have the same parent to be grouped".into()));
+    }
+    let siblings = tx.doc.node(parent)?.children.clone();
+    let mut ordered: Vec<NodeId> = siblings.iter().copied().filter(|c| ids.contains(c)).collect();
+    let index = siblings.iter().position(|c| Some(c) == ordered.last()).expect("member") + 1 - ordered.len();
+    let union = ordered.iter().filter_map(|id| tx.doc.get(*id)).map(bounds_in_parent).reduce(|a, b| a.union(b)).expect("non-empty");
+    let id = tx.doc.alloc_id();
+    let mut props = kind.default_props();
+    if kind == NodeKind::Frame {
+        props.fills.clear();
+        props.clips_content = false;
+    }
+    props.x = union.x0;
+    props.y = union.y0;
+    props.width = union.width();
+    props.height = union.height();
+    if let Some(name) = name {
+        props.name = name;
+    }
+    tx.apply(Op::Insert { id, kind, parent, index, props: Box::new(props) })?;
+    for c in ordered.drain(..) {
+        let cp = tx.doc.node(c)?.props.clone();
+        tx.apply(Op::Move { id: c, parent: id, index: usize::MAX })?;
+        tx.apply(Op::Set { id: c, patch: Box::new(PropsPatch { x: Some(cp.x - union.x0), y: Some(cp.y - union.y0), ..Default::default() }) })?;
+    }
+    *tx.selection = vec![id];
+    Ok(id)
+}
+
+/// Turns a node into a VECTOR with the same outline, keeping its id, place
+/// and paints. Groups and boolean operations lose their children.
+fn flatten(tx: &mut Tx, id: NodeId) -> Result<(), ApiError> {
+    let n = tx.doc.node(id)?.clone();
+    match n.kind {
+        NodeKind::Vector => return Ok(()),
+        NodeKind::Rectangle | NodeKind::Ellipse | NodeKind::BooleanOperation | NodeKind::Group => {}
+        k => return Err(ApiError::Invalid(format!("{id} is a {k}; only shapes, vectors, boolean operations and groups can be flattened"))),
+    }
+    if enclosing_instance(tx.doc, id).is_some() {
+        guard_structure(tx.doc, id, "flatten")?;
+    }
+    let (path, rule) = match n.kind {
+        // A group flattens to the union of its children, painted like its bottom layer.
+        NodeKind::Group => {
+            let mut tmp = n.clone();
+            tmp.kind = NodeKind::BooleanOperation;
+            tmp.props.boolean_operation = fg_model::BooleanOperation::Union;
+            fg_render::cpu::outline(tx.doc, &tmp, 0.0)
+        }
+        _ => fg_render::cpu::outline(tx.doc, &n, 0.0),
+    };
+    let winding_rule = if rule == fg_render::Fill::EvenOdd { fg_model::WindingRule::Evenodd } else { fg_model::WindingRule::Nonzero };
+    let mut patch = PropsPatch {
+        vector_paths: Some(vec![fg_model::VectorPath { data: fg_model::path_to_svg(&path), winding_rule }]),
+        corner_radius: Some(0.0),
+        ..Default::default()
+    };
+    if n.kind == NodeKind::Group
+        && let Some(bottom) = n.children.first().and_then(|c| tx.doc.get(*c))
+    {
+        patch.fills = Some(bottom.props.fills.clone());
+        patch.strokes = Some(bottom.props.strokes.clone());
+        patch.stroke_weight = Some(bottom.props.stroke_weight);
+    }
+    for c in n.children.iter().rev() {
+        tx.apply(Op::Remove { id: *c })?;
+    }
+    tx.apply(Op::SetKind { id, kind: NodeKind::Vector })?;
+    tx.apply(Op::Set { id, patch: Box::new(patch) })?;
+    Ok(())
+}
+
 /// Image paints must point at images in the document.
 fn check_images(tx: &Tx) -> Result<(), ApiError> {
     for id in &tx.touched {
@@ -1269,53 +1351,50 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             json!({"duplicated": out})
         }
         Command::GroupNodes(p) => {
-            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
-            let Some(first) = ids.first() else { return Err(ApiError::Invalid("nothing to group".into())) };
-            let parent = tx.doc.node(*first)?.parent.ok_or(fg_model::DocumentError::Root)?;
-            if enclosing_instance(tx.doc, *first).is_some() {
-                guard_structure(tx.doc, *first, "group")?;
-            }
-            if ids.iter().any(|id| tx.doc.get(*id).and_then(|n| n.parent) != Some(parent)) {
-                return Err(ApiError::Invalid("all nodes must have the same parent to be grouped".into()));
-            }
-            let siblings = tx.doc.node(parent)?.children.clone();
-            // Keep stacking order; the group takes the top-most member's place.
-            let mut ordered: Vec<NodeId> = siblings.iter().copied().filter(|c| ids.contains(c)).collect();
-            let index = siblings.iter().position(|c| Some(c) == ordered.last()).expect("member") + 1 - ordered.len();
-            let union = ordered.iter().filter_map(|id| tx.doc.get(*id)).map(bounds_in_parent).reduce(|a, b| a.union(b)).expect("non-empty");
             let kind = match p.kind.unwrap_or_default() {
                 GroupKind::Group => NodeKind::Group,
                 GroupKind::Frame => NodeKind::Frame,
             };
-            let id = tx.doc.alloc_id();
-            let mut props = kind.default_props();
-            if kind == NodeKind::Frame {
-                props.fills.clear();
-                props.clips_content = false;
-            }
-            props.x = union.x0;
-            props.y = union.y0;
-            props.width = union.width();
-            props.height = union.height();
-            if let Some(name) = p.name {
-                props.name = name;
-            }
-            tx.apply(Op::Insert { id, kind, parent, index, props: Box::new(props) })?;
-            for c in ordered.drain(..) {
-                let cp = tx.doc.node(c)?.props.clone();
-                tx.apply(Op::Move { id: c, parent: id, index: usize::MAX })?;
-                tx.apply(Op::Set { id: c, patch: Box::new(PropsPatch { x: Some(cp.x - union.x0), y: Some(cp.y - union.y0), ..Default::default() }) })?;
-            }
-            *tx.selection = vec![id];
+            let id = wrap_nodes(tx, &p.ids, kind, p.name)?;
             json!({"id": id.to_string()})
+        }
+        Command::BooleanOperation(p) => {
+            if p.ids.len() < 2 {
+                return Err(ApiError::Invalid("a boolean operation needs at least two layers".into()));
+            }
+            let operation = p.operation.unwrap_or(fg_model::BooleanOperation::Union);
+            let name = p.name.unwrap_or_else(|| operation.label().to_string());
+            let id = wrap_nodes(tx, &p.ids, NodeKind::BooleanOperation, Some(name))?;
+            // Like Figma, the result takes the bottom layer's paints.
+            let bottom = tx.doc.node(id)?.children[0];
+            let bp = tx.doc.node(bottom)?.props.clone();
+            let patch = PropsPatch {
+                boolean_operation: Some(operation),
+                fills: Some(bp.fills),
+                strokes: Some(bp.strokes),
+                stroke_weight: Some(bp.stroke_weight),
+                stroke_align: Some(bp.stroke_align),
+                ..Default::default()
+            };
+            tx.apply(Op::Set { id, patch: Box::new(patch) })?;
+            json!({"id": id.to_string()})
+        }
+        Command::FlattenNodes(p) => {
+            let mut out = vec![];
+            for r in &p.ids {
+                let id = tx.resolve(r)?;
+                flatten(tx, id)?;
+                out.push(id.to_string());
+            }
+            json!({"flattened": out})
         }
         Command::UngroupNodes(p) => {
             let mut freed = vec![];
             for r in &p.ids {
                 let g = tx.resolve(r)?;
                 let n = tx.doc.node(g)?.clone();
-                if !matches!(n.kind, NodeKind::Group | NodeKind::Frame) {
-                    return Err(ApiError::Invalid(format!("{g} is a {}; only groups and frames can be ungrouped", n.kind)));
+                if !matches!(n.kind, NodeKind::Group | NodeKind::Frame | NodeKind::BooleanOperation) {
+                    return Err(ApiError::Invalid(format!("{g} is a {}; only groups, frames and boolean operations can be ungrouped", n.kind)));
                 }
                 let parent = n.parent.ok_or(fg_model::DocumentError::Root)?;
                 let index = tx.doc.node(parent)?.children.iter().position(|c| *c == g).expect("child");

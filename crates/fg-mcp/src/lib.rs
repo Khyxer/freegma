@@ -209,6 +209,17 @@ impl FreegmaServer {
         self.call(Command::UngroupNodes(p.0), &peer).await
     }
 
+    #[tool(description = "Combine sibling shapes into a BOOLEAN_OPERATION (UNION, SUBTRACT = bottom minus the rest, \
+        INTERSECT, EXCLUDE). It's painted with its own fills/strokes (taken from the bottom layer); children stay editable.")]
+    async fn boolean_operation(&self, p: Parameters<BooleanOperationParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::BooleanOperation(p.0), &peer).await
+    }
+
+    #[tool(description = "Turn shapes, boolean operations or groups into plain VECTOR layers with the same outline (ids are kept).")]
+    async fn flatten_nodes(&self, p: Parameters<FlattenNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::FlattenNodes(p.0), &peer).await
+    }
+
     #[tool(description = "Turn a frame into a main component (or wrap several layers in a new one). Instances mirror it.")]
     async fn create_component(&self, p: Parameters<CreateComponentParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::CreateComponent(p.0), &peer).await

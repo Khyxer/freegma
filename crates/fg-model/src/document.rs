@@ -260,6 +260,10 @@ impl Document {
         let ok = match child_kind {
             NodeKind::Document => false,
             NodeKind::Page => p.kind == NodeKind::Document,
+            // Boolean operations combine shapes: no frames, components or instances inside.
+            _ if p.kind == NodeKind::BooleanOperation => {
+                matches!(child_kind, NodeKind::Rectangle | NodeKind::Ellipse | NodeKind::Vector | NodeKind::Text | NodeKind::Group | NodeKind::BooleanOperation)
+            }
             _ => matches!(p.kind, NodeKind::Page | NodeKind::Group) || p.kind.is_frame_like(),
         };
         if ok {

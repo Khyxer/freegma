@@ -80,9 +80,10 @@ fn node_path(kind: NodeKind, w: f64, h: f64, radius: f64, spread: f64) -> BezPat
 
 /// Outline of a node in its local space and the fill rule to use with it.
 /// Shapes can be grown by `spread` (negative shrinks); vectors ignore it.
-pub fn outline(n: &fg_model::Node, spread: f64) -> (BezPath, Fill) {
+pub fn outline(doc: &Document, n: &fg_model::Node, spread: f64) -> (BezPath, Fill) {
     let p = &n.props;
     match n.kind {
+        NodeKind::BooleanOperation => ((*crate::boolean::boolean_path(doc, n)).clone(), Fill::EvenOdd),
         NodeKind::Vector => {
             let mut out = BezPath::new();
             for vp in &p.vector_paths {
@@ -292,7 +293,7 @@ impl CpuRenderer {
         let p = &n.props;
         let (w, h) = (p.width, p.height);
         let has_shape = !matches!(n.kind, NodeKind::Group | NodeKind::Text);
-        let (path, rule) = outline(n, 0.0);
+        let (path, rule) = outline(doc, n, 0.0);
         if has_shape && self_visible {
             self.ctx.set_fill_rule(rule);
             for paint in &p.fills {
@@ -301,20 +302,38 @@ impl CpuRenderer {
             self.ctx.set_fill_rule(Fill::NonZero);
             for e in &p.effects {
                 if let Effect::InnerShadow { color, offset, radius, spread, visible: true } = e {
-                    self.draw_inner_shadow(n, t, &path, rule, *color, (offset.x, offset.y), *radius, *spread);
+                    self.draw_inner_shadow(doc, n, t, &path, rule, *color, (offset.x, offset.y), *radius, *spread);
                 }
             }
         }
 
-        if !n.children.is_empty() {
+        // A boolean's children only provide its shape.
+        if !n.children.is_empty() && n.kind != NodeKind::BooleanOperation {
             if clips {
                 self.ctx.set_transform(t);
                 self.ctx.set_fill_rule(rule);
                 self.ctx.push_clip_layer(&path);
                 self.ctx.set_fill_rule(Fill::NonZero);
             }
+            // A mask clips the siblings above it (to the end of the parent) and isn't drawn.
+            let mut masks = 0;
             for &c in &n.children {
+                if let Some(cn) = doc.get(c)
+                    && cn.props.is_mask
+                    && cn.props.visible
+                {
+                    let (mask, mask_rule) = outline(doc, cn, 0.0);
+                    self.ctx.set_transform(t * cn.local_transform());
+                    self.ctx.set_fill_rule(mask_rule);
+                    self.ctx.push_clip_layer(&mask);
+                    self.ctx.set_fill_rule(Fill::NonZero);
+                    masks += 1;
+                    continue;
+                }
                 self.draw_node(doc, c, t, viewport, stats);
+            }
+            for _ in 0..masks {
+                self.ctx.pop_layer();
             }
             if clips {
                 self.ctx.pop_layer();
@@ -334,13 +353,13 @@ impl CpuRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_inner_shadow(&mut self, n: &fg_model::Node, t: Affine, path: &BezPath, rule: Fill, color: Color, (dx, dy): (f64, f64), radius: f64, spread: f64) {
+    fn draw_inner_shadow(&mut self, doc: &Document, n: &fg_model::Node, t: Affine, path: &BezPath, rule: Fill, color: Color, (dx, dy): (f64, f64), radius: f64, spread: f64) {
         let s = scale_of(t);
         let (w, h) = (n.props.width, n.props.height);
         // Everything outside the (offset, shrunk) shape casts the shadow inward.
         let m = radius * 3.0 + dx.abs() + dy.abs() + spread.abs() + 1.0;
         let mut source = Rect::new(-m, -m, w + m, h + m).to_path(0.1);
-        source.extend(outline(n, -spread).0.iter());
+        source.extend(outline(doc, n, -spread).0.iter());
         self.ctx.set_transform(t);
         self.ctx.set_fill_rule(rule);
         self.ctx.push_clip_layer(path);

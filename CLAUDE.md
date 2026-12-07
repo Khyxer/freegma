@@ -65,6 +65,15 @@ crates/
   paths se escalen cuando cambia el box. Los paths se escriben redondeados a 0,001 px (tolerancia
   0,01 para no reescalar en cada edición). `fg_render::cpu::outline(node)` da el contorno de
   cualquier nodo (sirve para booleanas, máscaras, etc.).
+- **Booleanas:** `BOOLEAN_OPERATION` es un contenedor (refit como GROUP) cuyos hijos solo aportan
+  forma; se pinta con sus propios fills/strokes (al crearla copia los de la capa de abajo).
+  `fg-render/src/boolean.rs` combina con `linesweeper` (conserva curvas) y cachea por huella de
+  la geometría de entrada; la salida se rellena con even-odd. Hijos permitidos: formas, vectores,
+  texto (ignorado por ahora), grupos y booleanas (`check_parent` en `document.rs`).
+- **Máscaras:** `is_mask` en una capa recorta a sus hermanos de encima (hasta el final del padre)
+  con su contorno, y la máscara no se dibuja. Es máscara de contorno (no alfa). Ctrl+Alt+M crea un
+  "Mask group" con la capa de abajo como máscara. Aplanar (`flatten_nodes`, Ctrl+E) usa `SetKind` y
+  conserva el id.
 - **Auto layout:** nombres del plugin API de Figma (`layout_mode`, `item_spacing`, `padding_*`,
   `primary/counter_axis_align_items`, `layout_sizing_*` FIXED/HUG/FILL, `layout_positioning`).
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
@@ -119,13 +128,14 @@ Hecho:
 - gradientes (lineal, radial, angular, diamante; `gradient_transform` como Figma), efectos
   (sombra exterior/interior, desenfoque de capa) y blend modes, con panel y dropdowns;
 - nodo VECTOR (paths SVG, normalización box/paths), stroke cap/join/guiones;
+- booleanas (unión, resta, intersección, exclusión), aplanar (Ctrl+E), máscaras (Ctrl+Alt+M);
 - herramienta pluma (P): lógica pura en `fg-app/src/pen.rs` (testeada), vista previa en
   `canvas::paint_pen`; al terminar crea un VECTOR con `create_nodes` en el frame del primer punto;
 - imágenes: `.fgm` zip, fills de imagen (FILL/FIT/CROP/TILE), `create_image`/`add_image`,
   arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
 
 Pendiente (orden propuesto):
-1. Booleanas y máscaras (en curso); luego edición de puntos de vectores (doble clic en un VECTOR).
+1. Edición de puntos de vectores (doble clic en un VECTOR: mover anclas/handles, añadir/borrar).
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
@@ -136,13 +146,20 @@ Deuda conocida:
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa unos 40 KB; se puede recortar (`Paint` y `Effect` ya tienen schema
+- `tools/list` del MCP pesa unos 50 KB (prioridad: quitar `format`, compartir `$defs` o resumir
+  `PropsPatch` en create/update); se puede recortar (`Paint` y `Effect` ya tienen schema
   escrito a mano; `format: double` y las descripciones repetidas en create/update pesan).
 - Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
 - Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
+- Booleanas: el box es la unión de los boxes de los hijos (Figma lo ajusta al resultado); el
+  texto dentro de una booleana se ignora (faltan contornos de glifos); seleccionar en el canvas
+  elige la booleana o sus hijos por box.
+- Máscaras: solo de contorno (Figma por defecto usa alfa); una máscara directamente en la página
+  no recorta (usar un grupo); el hit-testing no respeta la máscara; la máscara de un grupo/texto
+  usa su box.
 - Pluma: sin probar a mano todavía (no hay inyección de mouse); no hace snapping a otros
   objetos; no continúa paths existentes ni permite romper la simetría de handles (Alt).
 - Vectores: se re-parsean los paths en cada render (cachear si pesa); con varios paths se usa

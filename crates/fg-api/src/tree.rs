@@ -29,6 +29,8 @@ fn relevant(kind: NodeKind, key: &str) -> bool {
         }
         "corner_radius" => kind.is_frame_like() || kind == NodeKind::Rectangle,
         "vector_paths" => kind == NodeKind::Vector,
+        "boolean_operation" => kind == NodeKind::BooleanOperation,
+        "is_mask" => !matches!(kind, NodeKind::Page | NodeKind::Document),
         "fills" | "strokes" | "stroke_weight" | "stroke_align" | "stroke_cap" | "stroke_join" | "dash_pattern" => {
             !matches!(kind, NodeKind::Group | NodeKind::Page | NodeKind::Document)
         }

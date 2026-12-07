@@ -490,6 +490,10 @@ impl Editor {
             }
             "s" if ctrl => self.save(),
             "d" if ctrl && !sel.is_empty() => self.duplicate(cx),
+            "e" if ctrl && !sel.is_empty() => {
+                self.run(json!({"command": "flatten_nodes", "ids": sel}), cx);
+            }
+            "m" if ctrl && m.alt && !sel.is_empty() => self.use_as_mask(sel, cx),
             "k" if ctrl && m.shift => self.place_image_dialog(cx),
             "k" if ctrl && m.alt && !sel.is_empty() => {
                 if let Some(r) = self.run(json!({"command": "create_component", "ids": sel}), cx)
@@ -728,6 +732,22 @@ impl Editor {
         let b = self.canvas_bounds.get();
         c.zoom_at(f32::from(b.size.width) as f64 / 2.0, f32::from(b.size.height) as f64 / 2.0, factor);
         self.camera.set(c);
+    }
+
+    /// Ctrl+Alt+M: groups the selection with its bottom-most layer as the mask
+    /// (like Figma's "Use as mask"). One undo step.
+    fn use_as_mask(&mut self, sel: Vec<String>, cx: &mut Context<Self>) {
+        let bottom = {
+            let e = self.engine.borrow();
+            let doc = e.document();
+            let Some(parent) = sel.first().and_then(|s| s.parse().ok()).and_then(|id| doc.get(id)).and_then(|n| n.parent) else { return };
+            doc.get(parent).and_then(|p| p.children.iter().find(|c| sel.contains(&c.to_string())).copied())
+        };
+        let Some(bottom) = bottom else { return };
+        self.run(json!({"command": "batch", "label": "Use as mask", "commands": [
+            {"command": "group_nodes", "ids": sel, "name": "Mask group"},
+            {"command": "update_nodes", "updates": [{"id": bottom.to_string(), "is_mask": true}]},
+        ]}), cx);
     }
 
     /// Tool change from the user: finishes a path being drawn first.

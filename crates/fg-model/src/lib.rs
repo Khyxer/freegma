@@ -17,7 +17,7 @@ pub use images::{ImageAsset, MAX_IMAGE_SIDE, sample_png};
 pub use ops::Op;
 pub use vector::{VectorPath, WindingRule, has_open_subpath, parse_paths, path_to_svg, paths_bounds};
 pub use props::{
-    BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,
+    BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, BooleanOperation, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,
     TextAutoResize,
 };
 
@@ -110,11 +110,14 @@ pub enum NodeKind {
     Text,
     /// Free-form shape made of `vector_paths` (pen tool, icons, flattened shapes).
     Vector,
+    /// Combines its children's shapes (union, subtract, intersect, exclude) into one shape
+    /// painted with its own fills and strokes.
+    BooleanOperation,
 }
 
 impl NodeKind {
     pub fn is_container(self) -> bool {
-        matches!(self, NodeKind::Document | NodeKind::Page | NodeKind::Group) || self.is_frame_like()
+        matches!(self, NodeKind::Document | NodeKind::Page | NodeKind::Group | NodeKind::BooleanOperation) || self.is_frame_like()
     }
 
     /// Frames, components and instances: boxes with visuals, clipping and auto layout.
@@ -135,6 +138,7 @@ impl NodeKind {
             NodeKind::Ellipse => "ELLIPSE",
             NodeKind::Text => "TEXT",
             NodeKind::Vector => "VECTOR",
+            NodeKind::BooleanOperation => "BOOLEAN_OPERATION",
         }
     }
 
@@ -169,6 +173,10 @@ impl NodeKind {
             }
             NodeKind::Ellipse => {
                 p.name = "Ellipse".into();
+                p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];
+            }
+            NodeKind::BooleanOperation => {
+                p.name = "Union".into();
                 p.fills = vec![Paint::solid(Color::from_hex_u32(0xD9D9D9))];
             }
             NodeKind::Vector => {

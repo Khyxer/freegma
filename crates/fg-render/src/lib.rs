@@ -6,10 +6,12 @@
 //! web build.
 
 pub mod cpu;
+pub mod boolean;
 pub mod images;
 pub mod text;
 
 use fg_model::Document;
+pub use vello_cpu::peniko::Fill;
 
 /// Maps page coordinates to pixels: `screen = page * zoom + pan`.
 #[derive(Clone, Copy, Debug, PartialEq)]
