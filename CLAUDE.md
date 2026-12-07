@@ -79,6 +79,28 @@ crates/
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
   todavía no se ha ejecutado en un navegador).
 
+- **Esquemas MCP:** las descripciones que ven los agentes salen de los doc comments (`props!`,
+  `commands.rs`). `Paint`, `Effect`, `NodeSpec` y `UpdateSpec` tienen `JsonSchema` escrito a mano
+  para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
+  `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`). Al agregar
+  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~37 KB hoy).
+
+## Mapa rápido de archivos
+
+- Propiedades nuevas: `fg-model/src/props.rs` (`props!`) + `relevant()` en `fg-api/src/tree.rs` +
+  forma compacta del outline (`compact_typed` en `tree.rs`) si es un objeto.
+- Comandos nuevos: struct de params y variante en `fg-api/src/commands.rs` (`Command`,
+  `is_mutation`, `name`, lista de `batch_commands_schema`), lógica en `run()` de
+  `fg-api/src/engine.rs`, tool en `fg-mcp/src/lib.rs`, nota en `AGENT_GUIDE` (`fg-api/src/lib.rs`).
+- Tipos de nodo nuevos: `NodeKind` en `fg-model/src/lib.rs` (+ `check_parent` en `document.rs`,
+  `outline()` en `fg-render/src/cpu.rs`, glifo en `fg-app/src/panels.rs`).
+- Render: `fg-render/src/cpu.rs` (`draw_node` → efectos/blend; `draw_content` → fills, sombras
+  interiores, hijos con máscaras, texto, trazos; `draw_paint` → sólido/gradiente/imagen).
+- Panel de estilos (pinturas, efectos, blend, dropdown genérico): `fg-app/src/style_panel.rs`.
+  Campos de texto: `Editor::field(key)` + `apply_field` / `apply_style_field` en `editor.rs`.
+- Interacción del canvas: `on_mouse_down/move/up` y `on_key` en `fg-app/src/editor.rs`; overlays en
+  `fg-app/src/canvas.rs`. Importar imágenes: `fg-app/src/image_import.rs`. Pluma: `pen.rs`.
+
 Detalle histórico y benchmarks: `docs/phase-0.md` (spike de render) y `docs/phase-1.md`
 (núcleo, edición, auto layout, componentes, variantes).
 
@@ -135,7 +157,18 @@ Hecho:
   arrastrar archivos, Ctrl+Shift+K y pegar imágenes.
 
 Pendiente (orden propuesto):
-1. Edición de puntos de vectores (doble clic en un VECTOR: mover anclas/handles, añadir/borrar).
+1. Edición de puntos de vectores (siguiente bloque). Plan acordado:
+   - Entrar con doble clic o Enter sobre un VECTOR seleccionado; salir con Esc/Enter o clic fuera.
+     Estado `vector_edit: Option<VectorEdit { id, subpaths }>` en `Editor`.
+   - Conversión pura y testeada BezPath ↔ anclas (reutilizar `pen::Anchor`, más un flag `closed`
+     por subpath) en `pen.rs` o un `vector_edit.rs` nuevo. Guardar las anclas en coordenadas
+     **locales** del nodo y mapear con `page_transform` en cada frame, porque `normalize_vectors`
+     mueve x/y y reescribe los paths en cada cambio.
+   - Arrastrar ancla o handle → `update_nodes` con `vector_paths` usando `run_merged` con un
+     gesture (un solo undo por arrastre). Alt rompe la simetría de handles; Supr borra un ancla;
+     clic sobre un segmento lo divide (`CubicBez::subdivide` / `subsegment` de kurbo).
+   - Dibujar con `canvas::paint_pen` (ya pinta path, anclas y líneas de handles).
+   - Después: que la pluma pueda continuar un path abierto existente.
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 3. Export SVG/PDF y export de código (CSS/Tailwind), muy útil para agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
@@ -146,9 +179,8 @@ Deuda conocida:
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa unos 50 KB (prioridad: quitar `format`, compartir `$defs` o resumir
-  `PropsPatch` en create/update); se puede recortar (`Paint` y `Effect` ya tienen schema
-  escrito a mano; `format: double` y las descripciones repetidas en create/update pesan).
+- `tools/list` del MCP pesa ~37 KB (bajó de 50 KB). Lo que más pesa ahora es `create_nodes`
+  (~15 KB, el esquema completo de propiedades) y `NodeKind` con sus descripciones.
 - Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un

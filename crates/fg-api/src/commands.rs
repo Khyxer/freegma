@@ -564,6 +564,10 @@ impl JsonSchema for NodeSpec {
                 c.insert("description".into(), "Child nodes (frames and groups only).".into());
             }
             props.insert("children".into(), children);
+            // Managed by Freegma (instances, component properties): not for agents to set.
+            for internal in ["component_source", "overridden", "component_properties"] {
+                props.remove(internal);
+            }
         }
         obj.insert("required".into(), Value::Array(vec!["type".into()]));
         schema
@@ -591,18 +595,16 @@ impl JsonSchema for UpdateSpec {
         "UpdateSpec".into()
     }
 
-    fn json_schema(g: &mut SchemaGenerator) -> Schema {
-        let mut schema = PropsPatch::json_schema(g);
-        let obj = schema.ensure_object();
-        obj.insert("description".into(), "Node id plus the properties to change.".into());
-        if let Some(Value::Object(props)) = obj.get_mut("properties") {
-            props.insert(
-                "id".into(),
-                json_schema!({"type": "string", "description": "Node id (\"1:23\") or \"$ref\"."}).into(),
-            );
-        }
-        obj.insert("required".into(), Value::Array(vec!["id".into()]));
-        schema
+    // Not the full property list: it's identical to create_nodes' node properties, and
+    // repeating it would double the tool list agents load (they're validated all the same).
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "description": "Node id plus the properties to change, with the same names and types as create_nodes' node properties (e.g. x, width, fills, effects, characters, layout_mode). Unknown properties are rejected.",
+            "properties": {"id": {"type": "string", "description": "Node id (\"1:23\") or \"$ref\"."}},
+            "required": ["id"],
+            "additionalProperties": true
+        })
     }
 }
 
