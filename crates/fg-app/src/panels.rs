@@ -527,9 +527,9 @@ impl Editor {
                 }
 
                 if n.kind == NodeKind::Text {
-                    let family = self.field("font_family", p.font_family.clone(), window, cx);
+                    let family = self.font_family_picker(Some(p.font_family.clone()), window, cx);
+                    let style = self.font_style_dropdown(Some(&p.font_family), cx);
                     let size = self.field("font_size", fmt(p.font_size), window, cx);
-                    let weight = self.field("font_weight", p.font_weight.to_string(), window, cx);
                     let lh = self.field("line_height", p.line_height.map_or("Auto".into(), fmt), window, cx);
                     let ls = self.field("letter_spacing", fmt(p.letter_spacing), window, cx);
                     let mut aligns = div().flex().gap(px(2.)).flex_1();
@@ -551,8 +551,8 @@ impl Editor {
                     panel = panel.child(
                         section()
                             .child(header("Text"))
-                            .child(labeled("", family))
-                            .child(row2(labeled("Aa", size), labeled("B", weight)))
+                            .child(family)
+                            .child(row2(style, labeled("Aa", size)))
                             .child(row2(labeled("↕", lh), labeled("↔", ls)))
                             .child(aligns)
                             .child(sizing),

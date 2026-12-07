@@ -1682,6 +1682,7 @@ dependencies = [
  "kurbo",
  "linesweeper",
  "parley",
+ "serde",
  "serde_json",
  "vello_cpu",
 ]

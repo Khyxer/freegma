@@ -408,6 +408,14 @@ pub struct CreateImageParams {
     pub scale_mode: Option<fg_model::ScaleMode>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListFontsParams {
+    /// Only families whose name contains this text (case-insensitive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
 /// Compact schema for batch entries: repeating every command's full schema
 /// would multiply the tool list size; agents already know each tool's params.
 fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
@@ -421,7 +429,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
                 "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
-                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection"
+                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts"
             ]}},
             "required": ["command"]
         }
@@ -462,6 +470,7 @@ pub enum Command {
     CreateImage(CreateImageParams),
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
+    ListFonts(ListFontsParams),
     SetSelection(SetSelectionParams),
     Batch(BatchParams),
     Undo(Empty),
@@ -533,6 +542,7 @@ impl Command {
             Command::CreateImage(_) => "create_image",
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",
+            Command::ListFonts(_) => "list_fonts",
             Command::SetSelection(_) => "set_selection",
             Command::Batch(_) => "batch",
             Command::Undo(_) => "undo",

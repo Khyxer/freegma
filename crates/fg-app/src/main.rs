@@ -18,6 +18,7 @@ mod canvas;
 mod context_menu;
 mod editor;
 mod file_ops;
+mod font_picker;
 mod image_import;
 mod layers;
 mod live;
@@ -40,6 +41,9 @@ use gpui_platform::application;
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let path = std::env::args().nth(1).map(std::path::PathBuf::from);
+    // Scan the installed fonts in the background (the font picker and the
+    // missing-font check need the list).
+    std::thread::spawn(|| fg_render::text::list_fonts());
     application().run(move |cx: &mut App| {
         text_field::bind_keys(cx);
         text_edit::bind_keys(cx);

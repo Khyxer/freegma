@@ -345,6 +345,13 @@ impl FreegmaServer {
         self.call(Command::GetSelection(Empty {}), &peer).await
     }
 
+    #[tool(description = "Font families available for text (bundled Inter plus the fonts installed on this machine), \
+        with their usable weights and whether an italic exists. Use a family exactly as listed in font_family; \
+        text in a family that isn't installed is drawn with a fallback and marked missing_font.")]
+    async fn list_fonts(&self, p: Parameters<ListFontsParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ListFonts(p.0), &peer).await
+    }
+
     #[tool(description = "Select layers in the editor (e.g. to show the user what you changed).")]
     async fn set_selection(&self, p: Parameters<SetSelectionParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::SetSelection(p.0), &peer).await

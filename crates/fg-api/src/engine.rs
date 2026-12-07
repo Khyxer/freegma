@@ -1905,6 +1905,11 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
             let nodes: Vec<Value> = tx.selection.iter().filter_map(|id| tx.doc.get(*id)).map(|n| tree::node_json(tx.doc, n)).collect();
             Value::Array(nodes)
         }
+        Command::ListFonts(p) => {
+            let q = p.query.as_deref().unwrap_or("").to_lowercase();
+            let fonts: Vec<&fg_render::text::FontFamily> = fg_render::text::list_fonts().iter().filter(|f| f.family.to_lowercase().contains(&q)).collect();
+            json!({"count": fonts.len(), "fonts": fonts})
+        }
         Command::SetSelection(p) => {
             let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
             if let Some(page) = ids.first().and_then(|id| tx.doc.page_of(*id)) {

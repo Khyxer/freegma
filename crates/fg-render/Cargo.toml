@@ -11,6 +11,7 @@ kurbo.workspace = true
 anyhow.workspace = true
 parley = "0.14"
 linesweeper.workspace = true
+serde.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
 
 [dev-dependencies]

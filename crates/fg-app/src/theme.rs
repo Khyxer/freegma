@@ -8,6 +8,8 @@ pub const BORDER: u32 = 0x3a3a3a;
 pub const TEXT: u32 = 0xe6e6e6;
 pub const TEXT_MUTED: u32 = 0x9a9a9a;
 pub const ACCENT: u32 = 0x0d99ff;
+/// Warnings (e.g. a missing font).
+pub const WARNING: u32 = 0xffaf38;
 /// Color used to show what agents are doing on the canvas.
 pub const AGENT: u32 = 0x9747ff;
 /// Components and instances (Figma's purple).

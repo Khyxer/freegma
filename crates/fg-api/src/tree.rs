@@ -9,6 +9,7 @@ const TEXT_KEYS: &[&str] = &[
     "font_family",
     "font_size",
     "font_weight",
+    "italic",
     "line_height",
     "letter_spacing",
     "text_align",
@@ -77,6 +78,9 @@ pub fn node_json(doc: &Document, n: &Node) -> Value {
         m.insert("absolute_bounds".into(), json!({"x": b.x0, "y": b.y0, "width": b.width(), "height": b.height()}));
     }
     variant_info(doc, n, &mut m);
+    if n.kind == NodeKind::Text && !fg_render::text::has_font(&n.props.font_family) {
+        m.insert("missing_font".into(), true.into());
+    }
     Value::Object(m)
 }
 
@@ -232,6 +236,9 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
     retain_relevant(n.kind, &mut diff);
     if diff.contains_key("visible") {
         out.push_str(" hidden");
+    }
+    if n.kind == NodeKind::Text && !fg_render::text::has_font(&p.font_family) {
+        out.push_str(" missing_font");
     }
     // Variants: which one an instance uses, and what a set offers.
     match n.kind {

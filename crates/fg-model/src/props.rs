@@ -157,6 +157,8 @@ props! {
     font_size: f64 = 16.0,
     /// Text only: font weight, 100..900 (400 regular, 700 bold).
     font_weight: u16 = 400,
+    /// Text only: italic style (synthesized when the family has no italic).
+    italic: bool = false,
     /// Text only: line height in pixels; null means automatic.
     line_height: Option<f64> = None,
     /// Text only: extra spacing between letters, in pixels.

@@ -3,9 +3,11 @@
 
 use fg_model::{Props, TextAlign, TextAutoResize};
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontWeight, Layout, LayoutContext, LineHeight, StyleProperty,
+    Alignment, AlignmentOptions, FontContext, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, StyleProperty,
 };
+use serde::Serialize;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 struct TextEngine {
     fonts: FontContext,
@@ -33,6 +35,57 @@ thread_local! {
     static ENGINE: RefCell<TextEngine> = RefCell::new(new_engine());
 }
 
+/// A font family available for text: bundled (Inter) or installed on the system.
+#[derive(Clone, Debug, Serialize)]
+pub struct FontFamily {
+    pub family: String,
+    /// Weights that can be used (100..900); variable fonts list every
+    /// standard weight inside their range.
+    pub weights: Vec<u16>,
+    /// Whether an italic style exists (otherwise italic is synthesized).
+    pub italic: bool,
+}
+
+/// Every font family Freegma can use, sorted by name (scanned once).
+pub fn list_fonts() -> &'static [FontFamily] {
+    static FONTS: OnceLock<Vec<FontFamily>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        ENGINE.with_borrow_mut(|e| {
+            let coll = &mut e.fonts.collection;
+            let names: Vec<String> = coll.family_names().map(String::from).collect();
+            let mut out: Vec<FontFamily> = names
+                .into_iter()
+                .filter(|n| !n.starts_with('.'))
+                .filter_map(|name| {
+                    let fam = coll.family_by_name(&name)?;
+                    let mut weights = std::collections::BTreeSet::new();
+                    let mut italic = false;
+                    for f in fam.fonts() {
+                        italic |= f.style() != parley::fontique::FontStyle::Normal || f.has_italic_axis() || f.has_slant_axis();
+                        let axis = f.axes().iter().find(|a| a.tag.to_be_bytes() == *b"wght");
+                        match axis {
+                            Some(a) => weights.extend((1..=9).map(|w| w * 100).filter(|w| (*w as f32) >= a.min && (*w as f32) <= a.max)),
+                            None => {
+                                weights.insert(((f.weight().value() / 100.0).round() * 100.0).clamp(100.0, 900.0) as u16);
+                            }
+                        }
+                    }
+                    (!weights.is_empty()).then(|| FontFamily { family: fam.name().to_string(), weights: weights.into_iter().collect(), italic })
+                })
+                .collect();
+            out.sort_by_key(|f| f.family.to_lowercase());
+            out.dedup_by(|a, b| a.family == b.family);
+            out
+        })
+    })
+}
+
+/// Whether `family` is installed (or bundled). Text in a missing family is
+/// drawn with a fallback font, like Figma's "missing font".
+pub fn has_font(family: &str) -> bool {
+    list_fonts().iter().any(|f| f.family.eq_ignore_ascii_case(family))
+}
+
 /// Lays out a text node's content. Wrapping width depends on
 /// `text_auto_resize`: none for WIDTH_AND_HEIGHT, the box width otherwise.
 pub fn layout(p: &Props) -> Layout<()> {
@@ -43,6 +96,9 @@ pub fn layout(p: &Props) -> Layout<()> {
         b.push_default(StyleProperty::FontFamily(family.as_str().into()));
         b.push_default(StyleProperty::FontSize(p.font_size as f32));
         b.push_default(StyleProperty::FontWeight(FontWeight::new(p.font_weight as f32)));
+        if p.italic {
+            b.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+        }
         b.push_default(StyleProperty::LetterSpacing(p.letter_spacing as f32));
         b.push_default(StyleProperty::LineHeight(match p.line_height {
             Some(h) => LineHeight::Absolute(h as f32),
@@ -86,5 +142,21 @@ mod tests {
         let line = l.lines().next().expect("one line");
         let run = line.runs().next().expect("one run");
         assert_eq!(run.font().data.len(), BUNDLED_FONTS[0].len(), "resolved a system font instead of Inter");
+    }
+
+    #[test]
+    fn lists_inter_with_all_weights() {
+        let inter = list_fonts().iter().find(|f| f.family == "Inter").expect("Inter listed");
+        assert_eq!(inter.weights, vec![100, 200, 300, 400, 500, 600, 700, 800, 900]);
+        assert!(inter.italic);
+        assert!(has_font("inter") && !has_font("No Such Font 123"));
+    }
+
+    #[test]
+    fn italic_uses_the_italic_face() {
+        let p = Props { characters: "Hola".into(), italic: true, ..fg_model::NodeKind::Text.default_props() };
+        let l = layout(&p);
+        let run = l.lines().next().unwrap().runs().next().unwrap();
+        assert_eq!(run.font().data.len(), BUNDLED_FONTS[1].len());
     }
 }

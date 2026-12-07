@@ -99,6 +99,10 @@ pub struct Editor {
     pub(crate) open_menu: Option<String>,
     pub(crate) menu_closed: Option<(String, Instant)>,
     pub(crate) asset_query: String,
+    /// Search text of the font family picker.
+    pub(crate) font_query: String,
+    /// Focus the font search box once it exists.
+    pub(crate) focus_font_search: bool,
     pub(crate) asset_thumbs: HashMap<NodeId, (std::sync::Arc<gpui::RenderImage>, u64)>,
     /// Layers panel: collapsed containers and cached flattened rows.
     pub(crate) collapsed: std::collections::HashSet<NodeId>,
@@ -178,6 +182,8 @@ impl Editor {
             open_menu: None,
             menu_closed: None,
             asset_query: String::new(),
+            font_query: String::new(),
+            focus_font_search: false,
             asset_thumbs: HashMap::new(),
             collapsed: Default::default(),
             collapse_gen: 0,
@@ -1687,7 +1693,14 @@ impl Editor {
                             cx.notify();
                             return;
                         }
+                        TextFieldEvent::Changed(v) if k == crate::font_picker::SEARCH_KEY => {
+                            this.font_query = v.clone();
+                            cx.notify();
+                            return;
+                        }
                         TextFieldEvent::Changed(_) => return,
+                        TextFieldEvent::Commit(_) if k == crate::font_picker::SEARCH_KEY => this.commit_font_search(cx),
+                        TextFieldEvent::Cancel if k == crate::font_picker::SEARCH_KEY => this.open_menu = None,
                         // Focus went elsewhere: don't take it back.
                         TextFieldEvent::Blurred => {
                             if k == "rename" {
