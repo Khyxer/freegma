@@ -104,6 +104,12 @@ crates/
   máscara, blur/sombra → efectos) y `get_css` (CSS o Tailwind), en `fg-api/src/io.rs`,
   `svg_import.rs` y `css.rs`. Sección "Code" del panel (`inspect.rs`). Pegar `<svg…` o soltar .svg importa.
   `fg render doc out.svg|pdf|jpg` en la CLI.
+- **Edición de pinturas en el canvas:** matemática pura en `fg-app/src/paint_edit.rs` (handles de
+  degradado ⇄ `gradient_transform`, stops, marco de recorte ⇄ `image_transform`); pegamento en
+  `paint_edit_ui.rs` (`PaintEdit`, `Drag::Paint`) y `canvas::paint_paint_edit`. Se entra con el botón de
+  editar de la fila Fill/Stroke (degradados e imágenes en CROP); Esc, clic fuera o cambiar la selección
+  sale. Cada arrastre es un paso de undo (`run_merged`), recalculado desde la pintura inicial. Clic en
+  la línea añade un stop, Supr borra el seleccionado (mínimo 2); en recorte, Shift = libre.
 - **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
   offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
   regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
@@ -178,7 +184,7 @@ crates/
   para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
   `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`; ojo: requiere
   `#[tool_handler(router = self.tool_router)]`, el default de rmcp reconstruye el router sin compactar).
-  Al agregar campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~47 KB hoy).
+  Al agregar campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~50 KB hoy, con export/import, save y guías).
 
 ## Mapa rápido de archivos
 
@@ -282,7 +288,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~86 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~88 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -290,7 +296,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Canvas, navegación, selección, snapping (10) | ~85 % |
 | Componentes y variantes (10) | ~85 % |
 | Formas, vectores, pluma, booleanas, máscaras (10) | ~90 % (falta prueba a mano) |
-| Rellenos, gradientes, efectos, imágenes (10) | ~80 % |
+| Rellenos, gradientes, efectos, imágenes (10) | ~90 % (falta prueba a mano; BACKGROUND_BLUR) |
 | Panel de capas y páginas (8) | ~92 % (falta prueba a mano; sin ←/→ para plegar) |
 | Auto layout (8) | ~90 % (falta prueba a mano; wrap vertical no existe en Figma tampoco) |
 | Alinear, radios por esquina, constraints (8) | ~85 % (falta prueba a mano; constraints sin indicador en el canvas) |
@@ -318,6 +324,8 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      Layout grid y su dibujo (Ctrl+Shift+4 los oculta); reglas (Shift+R) y guías (crear, mover, borrar).
    - vectores: doble clic en rectángulo/elipse, Shift+clic y marquesina de anclas, Ctrl+A, flechas,
      borrar varias, P sobre un extremo para continuar, Alt al crear puntos, Ctrl+arrastrar un segmento.
+   - pinturas: botón de editar en filas de degradado (handles, stops: añadir, arrastrar, Supr) y de
+     imagen en CROP (mover, escalar, Shift).
    - exportación: panel Export (filas de export_settings, "+", formatos, carpeta con varias), sección
      Code (CSS/TW, copiar), pegar texto SVG y soltar archivos .svg.
    - páginas y capas: duplicar página (menú), arrastrar páginas, Shift/Ctrl+clic en capas, Alt+clic en
@@ -372,7 +380,8 @@ Deuda conocida:
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
-- Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
+- Gradientes: handles en el canvas sin probar a mano; los angulares no muestran stops en el canvas,
+  el lineal no tiene handle de ancho (se pierde el sesgo), solo se entra por el botón del panel.
 - Booleanas: el box se ajusta al resultado (`refit_groups` con `boolean_path`), así que los hijos
   pueden salirse del box (como Figma); el texto dentro de una booleana se ignora (faltan contornos de glifos); seleccionar en el canvas
   elige la booleana o sus hijos por box.
@@ -389,7 +398,8 @@ Deuda conocida:
   segmento inserta un punto y luego alterna su tipo; la marquesina elige solo anclas; doblar un
   segmento no conserva la simetría de los puntos suaves vecinos; un rectángulo con radio se aplana
   en curvas.
-- Imágenes: falta editar el recorte (CROP) sobre el canvas; la primera decodificación de una
+- Imágenes: recorte (CROP) en el canvas sin probar a mano (solo se ve el contorno de la imagen
+  completa); la primera decodificación de una
   imagen grande puede bloquear el hilo de UI si le toca un tile síncrono (precalentar en
   segundo plano); copiar y pegar entre documentos no lleva las imágenes; `fg exec add_image`
   suelto no persiste (las imágenes sin usar no se guardan): usar `create_image` o `batch`.
