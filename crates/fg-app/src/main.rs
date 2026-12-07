@@ -8,11 +8,14 @@
 //! Edit: Ctrl+C/X/V · Ctrl+D duplicate · Ctrl+G group · Ctrl+Shift+G ungroup · Ctrl+Alt+G frame
 //! selection · Ctrl while dragging disables snapping.
 //! Keys: Ctrl+Z / Ctrl+Shift+Z undo/redo · Delete · Enter edit/enter group · Esc parent ·
-//! Ctrl+S save · Shift+1 fit · Shift+0 100% · Ctrl+/- zoom.
+//! Shift+1 fit · Shift+0 100% · Ctrl+/- zoom.
+//! File: Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Shift+E export PNG ·
+//! Ctrl+Shift+C copy as PNG. Unsaved changes are copied to a recovery file every few seconds.
 
 mod assets;
 mod canvas;
 mod editor;
+mod file_ops;
 mod image_import;
 mod live;
 mod panels;
@@ -44,9 +47,16 @@ fn main() {
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
             |window, cx| {
-                let view = cx.new(|cx| Editor::new(path, cx));
+                let view = cx.new(|cx| {
+                    let mut e = Editor::new(path, cx);
+                    e.recover_if_pending(cx);
+                    e.start_recovery_timer(cx);
+                    e
+                });
                 let focus = view.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
+                let v = view.clone();
+                window.on_window_should_close(cx, move |window, cx| v.update(cx, |e, cx| e.should_close(window, cx)));
                 view
             },
         )

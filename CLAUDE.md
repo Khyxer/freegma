@@ -160,9 +160,15 @@ Hecho:
   la simetría, Shift restringe), clic en un segmento lo divide, doble clic en un ancla alterna
   esquina/suave, Supr borra el ancla (si no quedan puntos borra la capa), flechas la mueven. Las
   anclas no se cachean: se leen del documento en coordenadas de página en cada uso, y se escriben
-  con el `page_transform` actual (así `normalize_vectors` puede mover el box sin romper nada).
+  con el `page_transform` actual (así `normalize_vectors` puede mover el box sin romper nada);
+- archivo y exportación (`fg-app/src/file_ops.rs`): Ctrl+N/O/S/Shift+S con diálogos del sistema,
+  aviso de cambios sin guardar (también al cerrar la ventana), guardado atómico (tmp + rename),
+  copia de recuperación cada 20 s en `~/.local/share/freegma/recovery/` que se carga sola al abrir
+  si es más nueva que el archivo, panel Export (escala 0,5x–4x, PNG; selección o página) con
+  Ctrl+Shift+E, y Ctrl+Shift+C copia como PNG. El render del export va en un hilo de fondo.
 
 Pendiente (orden propuesto):
+0. Hacia "uso diario real" (prioridad del usuario, ver "Camino a 100 %" abajo).
 1. Que la pluma continúe un path abierto existente (desde un extremo en modo edición) y
    selección múltiple de puntos (Shift+clic, marquesina) en la edición de vectores.
 2. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
@@ -170,8 +176,20 @@ Pendiente (orden propuesto):
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
 5. Prototipado; multiplayer y servidor; versión web.
 
+Camino a 100 % (diseño funcional de uso diario, sin prototipado ni multiplayer), en orden:
+- Lo básico que falta: panel de capas (renombrar con doble clic, bloquear, arrastrar para
+  reordenar/reparentar), páginas (crear/renombrar/borrar), alinear y distribuir, radios por
+  esquina, Shift+A ya existe; zoom a selección (Shift+2) y menú contextual.
+- Texto: selector de fuentes del sistema, estilos mixtos dentro de un texto, decoración/caso.
+- Estilos y variables; constraints; layout grids y reglas; auto layout wrap y min/max.
+- Export SVG/PDF y "export settings" guardados en el nodo (como Figma); import SVG (pegar SVG).
+- Edición de vectores: varios puntos, pluma que continúa paths.
+
 Deuda conocida:
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
+- Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
+  en la misma ventana (no hay varias ventanas ni archivos recientes); dos instancias sin archivo
+  comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.

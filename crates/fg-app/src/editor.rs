@@ -52,7 +52,7 @@ pub struct Editor {
     pub(crate) saved_version: u64,
     pub(crate) camera: Rc<Cell<Camera>>,
     pub(crate) canvas_bounds: Rc<Cell<Bounds<Pixels>>>,
-    tiles: Rc<RefCell<TileCache>>,
+    pub(crate) tiles: Rc<RefCell<TileCache>>,
     pub(crate) tool: Tool,
     drag: Option<Drag>,
     gesture_seq: u64,
@@ -80,6 +80,11 @@ pub struct Editor {
     pub(crate) pen: Option<crate::pen::Pen>,
     /// Vector whose points are being edited.
     pub(crate) vector_edit: Option<VectorEdit>,
+    /// Document version last copied to the recovery file.
+    pub(crate) recovery_version: Option<u64>,
+    /// Export settings (scale) and the folder of the last export.
+    pub(crate) export_scale: f64,
+    pub(crate) export_dir: Option<PathBuf>,
     /// Open dropdown menu (by key), and the last one closed by clicking outside it.
     pub(crate) open_menu: Option<String>,
     pub(crate) menu_closed: Option<(String, Instant)>,
@@ -152,6 +157,9 @@ impl Editor {
             assets_tab_open: std::env::var("FG_LEFT_TAB").is_ok_and(|v| v == "assets"),
             pen: None,
             vector_edit: None,
+            recovery_version: None,
+            export_scale: 1.0,
+            export_dir: None,
             open_menu: None,
             menu_closed: None,
             asset_query: String::new(),
@@ -236,20 +244,6 @@ impl Editor {
     fn next_gesture(&mut self, kind: &str) -> String {
         self.gesture_seq += 1;
         format!("{kind}-{}", self.gesture_seq)
-    }
-
-    fn save(&mut self) {
-        let Some(path) = self.path.clone() else {
-            return self.set_status("No file: start Freegma with a path, e.g. `freegma design.fgm`".into());
-        };
-        let bytes = self.engine.borrow().document().to_bytes();
-        match std::fs::write(&path, bytes) {
-            Ok(()) => {
-                self.saved_version = self.engine.borrow().document().version();
-                self.set_status(format!("Saved {}", path.display()));
-            }
-            Err(e) => self.set_status(format!("Save failed: {e}")),
-        }
     }
 
     pub(crate) fn fit(&mut self) {
@@ -501,7 +495,12 @@ impl Editor {
             "y" if ctrl => {
                 self.run(json!({"command": "redo"}), cx);
             }
-            "s" if ctrl => self.save(),
+            "s" if ctrl && m.shift => self.save_as(cx),
+            "s" if ctrl => self.save(cx),
+            "n" if ctrl => self.new_document(window, cx),
+            "o" if ctrl => self.open_dialog(window, cx),
+            "e" if ctrl && m.shift => self.export_selection(cx),
+            "c" if ctrl && m.shift => self.copy_as_png(cx),
             "d" if ctrl && !sel.is_empty() => self.duplicate(cx),
             "e" if ctrl && !sel.is_empty() => {
                 self.run(json!({"command": "flatten_nodes", "ids": sel}), cx);

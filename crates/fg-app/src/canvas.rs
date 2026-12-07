@@ -126,6 +126,11 @@ impl TileCache {
         }
     }
 
+    /// The document was replaced: drop every tile at the next paint.
+    pub fn forget_document(&mut self) {
+        self.page = None;
+    }
+
     fn clear(&mut self, window: &mut Window) {
         for (_, tile) in self.tiles.drain() {
             window.drop_image(tile.image).ok();
