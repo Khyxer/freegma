@@ -527,11 +527,13 @@ impl Editor {
                 }
 
                 if n.kind == NodeKind::Text {
-                    let family = self.font_family_picker(Some(p.font_family.clone()), window, cx);
-                    let style = self.font_style_dropdown(Some(&p.font_family), cx);
-                    let size = self.field("font_size", fmt(p.font_size), window, cx);
+                    let st = self.shown_text_style(cx).unwrap_or_default();
+                    let mixed = |v: Option<String>| v.unwrap_or_else(|| "Mixed".into());
+                    let family = self.font_family_picker(st.font_family.clone(), window, cx);
+                    let style = self.font_style_dropdown(st.font_family.as_deref(), cx);
+                    let size = self.field("font_size", mixed(st.font_size.map(fmt)), window, cx);
                     let lh = self.field("line_height", p.line_height.map_or("Auto".into(), fmt), window, cx);
-                    let ls = self.field("letter_spacing", fmt(p.letter_spacing), window, cx);
+                    let ls = self.field("letter_spacing", mixed(st.letter_spacing.map(fmt)), window, cx);
                     let mut aligns = div().flex().gap(px(2.)).flex_1();
                     for (label, value, a) in [("Left", "LEFT", TextAlign::Left), ("Center", "CENTER", TextAlign::Center), ("Right", "RIGHT", TextAlign::Right)] {
                         aligns = aligns.child(toggle(format!("ta-{value}"), label, p.text_align == a).on_click(cx.listener(move |this, _, _, cx| {
@@ -548,6 +550,28 @@ impl Editor {
                             this.run(json!({"command": "update_nodes", "updates": [{"id": id.to_string(), "text_auto_resize": value}]}), cx);
                         })));
                     }
+                    // Decoration and case, like Figma's "Type details".
+                    let mut deco = div().flex().gap(px(2.)).flex_1();
+                    for (label, value, d) in [
+                        ("None", "NONE", fg_model::TextDecoration::None),
+                        ("Underline", "UNDERLINE", fg_model::TextDecoration::Underline),
+                        ("Strike", "STRIKETHROUGH", fg_model::TextDecoration::Strikethrough),
+                    ] {
+                        deco = deco.child(toggle(format!("td-{value}"), label, st.text_decoration == Some(d)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_text_style(json!({"text_decoration": value}), cx);
+                        })));
+                    }
+                    let mut case = div().flex().gap(px(2.)).flex_1();
+                    for (label, value, c) in [
+                        ("–", "ORIGINAL", fg_model::TextCase::Original),
+                        ("AG", "UPPER", fg_model::TextCase::Upper),
+                        ("ag", "LOWER", fg_model::TextCase::Lower),
+                        ("Ag", "TITLE", fg_model::TextCase::Title),
+                    ] {
+                        case = case.child(toggle(format!("tc-{value}"), label, st.text_case == Some(c)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_text_style(json!({"text_case": value}), cx);
+                        })));
+                    }
                     panel = panel.child(
                         section()
                             .child(header("Text"))
@@ -555,11 +579,19 @@ impl Editor {
                             .child(row2(style, labeled("Aa", size)))
                             .child(row2(labeled("↕", lh), labeled("↔", ls)))
                             .child(aligns)
-                            .child(sizing),
+                            .child(sizing)
+                            .child(deco)
+                            .child(case),
                     );
                 }
                 if n.kind != NodeKind::Group {
-                    panel = panel.child(self.paints_section("Fill", "fills", n, window, cx));
+                    // While editing text, the Fill section shows the selected characters' fills.
+                    let fill_node = self.range_fills(n.id, cx).map(|fills| {
+                        let mut v = n.clone();
+                        v.props.fills = fills;
+                        v
+                    });
+                    panel = panel.child(self.paints_section("Fill", "fills", fill_node.as_ref().unwrap_or(n), window, cx));
                     panel = panel.child(self.paints_section("Stroke", "strokes", n, window, cx));
                 }
                 panel = panel.child(self.effects_section(n, window, cx));

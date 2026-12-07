@@ -228,7 +228,22 @@ impl Editor {
         wrap
     }
 
+    /// Fills of the characters selected in the text being edited (when the
+    /// selection is inside `id`): the Fill section edits those instead.
+    pub(crate) fn range_fills(&self, id: NodeId, cx: &gpui::App) -> Option<Vec<Paint>> {
+        let (node, _, _) = self.text_range_target(cx).filter(|t| t.0 == id)?;
+        let st = self.shown_text_style(cx)?;
+        Some(st.fills.unwrap_or_else(|| self.engine.borrow().document().get(node).map(|n| n.props.fills.clone()).unwrap_or_default()))
+    }
+
     fn edit_paints(&mut self, id: NodeId, key: &'static str, f: impl FnOnce(&mut Vec<Paint>), cx: &mut Context<Self>) {
+        if key == "fills"
+            && let Some(mut paints) = self.range_fills(id, cx)
+        {
+            f(&mut paints);
+            self.apply_text_style(json!({"fills": paints}), cx);
+            return;
+        }
         let paints = {
             let e = self.engine.borrow();
             let Some(n) = e.document().get(id) else { return };
@@ -253,6 +268,16 @@ impl Editor {
     /// Applies a committed `paint:*` / `effect:*` field to every selected layer.
     pub(crate) fn apply_style_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         let parts: Vec<&str> = key.split(':').collect();
+        if let ["paint", "fills", rest @ ..] = parts.as_slice()
+            && let Some((id, _, _)) = self.text_range_target(cx)
+            && let Some(mut paints) = self.range_fills(id, cx)
+        {
+            match edit_paint(&mut paints, rest, value) {
+                Ok(_) => self.apply_text_style(json!({"fills": paints}), cx),
+                Err(e) => self.set_status(e),
+            }
+            return;
+        }
         let nodes: Vec<(NodeId, fg_model::Props)> = {
             let e = self.engine.borrow();
             e.selection().iter().filter_map(|id| e.document().get(*id)).map(|n| (n.id, n.props.clone())).collect()

@@ -28,7 +28,7 @@ pub enum TextCase {
 }
 
 /// Style properties that can differ inside one text layer. Unset = the layer's value.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,8 +117,45 @@ impl TextStyle {
     }
 }
 
+/// Compact schema (agents know these properties from create_nodes).
+fn style_properties() -> serde_json::Value {
+    serde_json::json!({
+        "font_family": {"type": "string"},
+        "font_size": {"type": "number"},
+        "font_weight": {"type": "integer"},
+        "italic": {"type": "boolean"},
+        "letter_spacing": {"type": "number"},
+        "text_decoration": {"enum": ["NONE", "UNDERLINE", "STRIKETHROUGH"]},
+        "text_case": {"enum": ["ORIGINAL", "UPPER", "LOWER", "TITLE"]},
+        "fills": {"type": "array", "description": "Paints, like a layer's fills, e.g. [\"#FF0000\"]"}
+    })
+}
+
+impl JsonSchema for TextStyle {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TextStyle".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({"type": "object", "properties": style_properties(), "additionalProperties": false})
+    }
+}
+
+impl JsonSchema for TextStyleRange {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TextStyleRange".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut props = style_properties();
+        props["start"] = serde_json::json!({"type": "integer"});
+        props["end"] = serde_json::json!({"type": "integer"});
+        schemars::json_schema!({"type": "object", "properties": props, "required": ["start", "end"]})
+    }
+}
+
 /// Style overrides for the characters `start..end`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextStyleRange {
     pub start: usize,

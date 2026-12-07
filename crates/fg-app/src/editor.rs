@@ -516,6 +516,7 @@ impl Editor {
         let sub = cx.subscribe_in(&edit, window, |this, _, ev: &TextEditEvent, window, cx| match ev {
             TextEditEvent::Changed => cx.notify(),
             TextEditEvent::Exit => this.stop_text_edit(window, cx),
+            TextEditEvent::Toggle(t) => this.toggle_text_style(*t, cx),
         });
         let focus = edit.read(cx).focus.clone();
         self.engine.borrow_mut().select(vec![id]);
@@ -1673,6 +1674,10 @@ impl Editor {
                 .on_action(window.listener_for(edit, TextEdit::paste))
                 .on_action(window.listener_for(edit, TextEdit::newline))
                 .on_action(window.listener_for(edit, TextEdit::exit))
+                .on_action(window.listener_for(edit, TextEdit::toggle_bold))
+                .on_action(window.listener_for(edit, TextEdit::toggle_italic))
+                .on_action(window.listener_for(edit, TextEdit::toggle_underline))
+                .on_action(window.listener_for(edit, TextEdit::toggle_strikethrough))
                 .into_any_element(),
         )
     }
@@ -1731,7 +1736,13 @@ impl Editor {
                         TextFieldEvent::Commit(v) => this.apply_field(&k, v.trim(), cx),
                         TextFieldEvent::Cancel => {}
                     }
-                    window.focus(&this.focus, cx);
+                    match &this.text_edit {
+                        Some((edit, _)) => {
+                            let f = edit.read(cx).focus.clone();
+                            window.focus(&f, cx);
+                        }
+                        None => window.focus(&this.focus, cx),
+                    }
                 }));
                 self.fields.insert(key.to_string(), f.clone());
                 f
@@ -1773,7 +1784,15 @@ impl Editor {
                     }
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },
-                "x" | "y" | "rotation" | "stroke_weight" | "font_size" | "letter_spacing" | "item_spacing" => match num() {
+                "font_size" | "letter_spacing" => {
+                    // Text style: goes to the selected characters while editing text.
+                    if let Some(v) = num() {
+                        let v = if prop == "font_size" { v.max(1.0) } else { v };
+                        self.apply_text_style(json!({prop: v}), cx);
+                    }
+                    return;
+                }
+                "x" | "y" | "rotation" | "stroke_weight" | "item_spacing" => match num() {
                     Some(v) => u[prop] = v.into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
                 },

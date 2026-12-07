@@ -3,6 +3,8 @@
 
 use crate::editor::Editor;
 use crate::theme::*;
+use crate::text_edit::TextToggle;
+use fg_model::text_style::{self, TextDecoration, TextStyle};
 use fg_render::text::{FontFamily, list_fonts};
 use gpui::{Context, SharedString, Window, anchored, deferred, div, prelude::*, px, rgb, uniform_list};
 use serde_json::{Value, json};
@@ -167,7 +169,7 @@ impl Editor {
     /// family has it (otherwise the nearest weight).
     fn pick_font_family(&mut self, name: &str, cx: &mut Context<Self>) {
         let mut style = json!({"font_family": name});
-        if let (Some(fam), Some((weight, _))) = (find_family(name), self.text_style_value()) {
+        if let (Some(fam), Some((weight, _))) = (find_family(name), self.text_style_value(cx)) {
             let w = nearest_weight(fam, weight);
             if w != weight {
                 style["font_weight"] = w.into();
@@ -177,17 +179,67 @@ impl Editor {
     }
 
     /// Current weight/italic of the selected text (None when mixed).
-    fn text_style_value(&self) -> Option<(u16, bool)> {
+    fn text_style_value(&self, cx: &gpui::App) -> Option<(u16, bool)> {
+        let st = self.shown_text_style(cx)?;
+        Some((st.font_weight?, st.italic?))
+    }
+
+    /// Characters being edited on the canvas with a non-empty selection:
+    /// text style changes go to them instead of the whole layer.
+    pub(crate) fn text_range_target(&self, cx: &gpui::App) -> Option<(fg_model::NodeId, usize, usize)> {
+        let (edit, _) = self.text_edit.as_ref()?;
+        let e = edit.read(cx);
+        let (start, end) = e.char_range();
+        (start < end).then_some((e.node, start, end))
+    }
+
+    /// Text style shown in the panel: of the selected characters while
+    /// editing, otherwise of the selected text layers (unset = mixed).
+    pub(crate) fn shown_text_style(&self, cx: &gpui::App) -> Option<TextStyle> {
         let e = self.engine.borrow();
         let doc = e.document();
-        let mut it = e.selection().iter().filter_map(|id| doc.get(*id)).filter(|n| n.kind == fg_model::NodeKind::Text).map(|n| (n.props.font_weight, n.props.italic));
-        let first = it.next()?;
-        it.all(|v| v == first).then_some(first)
+        if let Some((edit, _)) = &self.text_edit {
+            let te = edit.read(cx);
+            let n = doc.get(te.node)?;
+            let (start, end) = te.char_range();
+            return Some(text_style::range_style(&n.props, start, end));
+        }
+        e.selection()
+            .iter()
+            .filter_map(|id| doc.get(*id))
+            .filter(|n| n.kind == fg_model::NodeKind::Text)
+            .map(|n| text_style::range_style(&n.props, 0, n.props.characters.chars().count()))
+            .reduce(|a, b| a.common(&b))
+    }
+
+    /// Ctrl+B / Ctrl+I / Ctrl+U / Ctrl+Shift+X while editing text.
+    pub(crate) fn toggle_text_style(&mut self, t: TextToggle, cx: &mut Context<Self>) {
+        if self.text_range_target(cx).is_none() {
+            return;
+        }
+        let st = self.shown_text_style(cx).unwrap_or_default();
+        let style = match t {
+            TextToggle::Bold => {
+                let family = st.font_family.as_deref().and_then(find_family);
+                let bold = st.font_weight.is_some_and(|w| w >= 600);
+                let target = if bold { 400 } else { 700 };
+                json!({"font_weight": family.map_or(target, |f| nearest_weight(f, target))})
+            }
+            TextToggle::Italic => json!({"italic": st.italic != Some(true)}),
+            TextToggle::Underline => {
+                json!({"text_decoration": if st.text_decoration == Some(TextDecoration::Underline) { "NONE" } else { "UNDERLINE" }})
+            }
+            TextToggle::Strikethrough => {
+                json!({"text_decoration": if st.text_decoration == Some(TextDecoration::Strikethrough) { "NONE" } else { "STRIKETHROUGH" }})
+            }
+        };
+        self.apply_text_style(style, cx);
+        cx.notify();
     }
 
     /// Style dropdown (Regular, Bold Italic…) with the family's weights.
     pub(crate) fn font_style_dropdown(&mut self, family: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
-        let current = self.text_style_value();
+        let current = self.text_style_value(cx);
         let fam = family.and_then(find_family);
         let mut styles: Vec<(u16, bool)> = match fam {
             Some(f) => f.weights.iter().flat_map(|w| [(*w, false), (*w, true)]).filter(|(_, i)| !i || f.italic).collect(),
@@ -210,23 +262,19 @@ impl Editor {
         .min_w_0()
     }
 
-    /// Applies text style properties to every selected text layer.
+    /// Applies text style properties (a `TextStyle` as JSON) to the selected
+    /// characters while editing text, otherwise to every selected text layer.
     pub(crate) fn apply_text_style(&mut self, style: Value, cx: &mut Context<Self>) {
+        if let Some((id, start, end)) = self.text_range_target(cx) {
+            self.run(json!({"command": "set_text_style", "ids": [id.to_string()], "start": start, "end": end, "style": style}), cx);
+            return;
+        }
         let ids: Vec<String> = {
             let e = self.engine.borrow();
             e.selection().iter().filter(|id| e.document().get(**id).is_some_and(|n| n.kind == fg_model::NodeKind::Text)).map(|id| id.to_string()).collect()
         };
-        if ids.is_empty() {
-            return;
+        if !ids.is_empty() {
+            self.run(json!({"command": "set_text_style", "ids": ids, "style": style}), cx);
         }
-        let updates: Vec<Value> = ids
-            .into_iter()
-            .map(|id| {
-                let mut u = style.clone();
-                u["id"] = id.into();
-                u
-            })
-            .collect();
-        self.run(json!({"command": "update_nodes", "updates": updates}), cx);
     }
 }

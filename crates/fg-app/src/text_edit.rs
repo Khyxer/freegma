@@ -22,7 +22,8 @@ actions!(
     canvas_text,
     [
         Backspace, Delete, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight,
-        Home, End, SelectAll, Copy, Cut, Paste, Newline, Exit
+        Home, End, SelectAll, Copy, Cut, Paste, Newline, Exit, ToggleBold, ToggleItalic, ToggleUnderline,
+        ToggleStrikethrough
     ]
 );
 
@@ -51,12 +52,26 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, c),
         KeyBinding::new("enter", Newline, c),
         KeyBinding::new("escape", Exit, c),
+        KeyBinding::new("ctrl-b", ToggleBold, c),
+        KeyBinding::new("ctrl-i", ToggleItalic, c),
+        KeyBinding::new("ctrl-u", ToggleUnderline, c),
+        KeyBinding::new("ctrl-shift-x", ToggleStrikethrough, c),
     ]);
 }
 
 pub enum TextEditEvent {
     Changed,
     Exit,
+    /// Bold / italic / underline / strikethrough shortcut on the selected text.
+    Toggle(TextToggle),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextToggle {
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
 }
 
 pub struct TextEdit {
@@ -256,6 +271,29 @@ impl TextEdit {
 
     pub fn exit(&mut self, _: &Exit, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextEditEvent::Exit);
+    }
+
+    pub fn toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextEditEvent::Toggle(TextToggle::Bold));
+    }
+
+    pub fn toggle_italic(&mut self, _: &ToggleItalic, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextEditEvent::Toggle(TextToggle::Italic));
+    }
+
+    pub fn toggle_underline(&mut self, _: &ToggleUnderline, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextEditEvent::Toggle(TextToggle::Underline));
+    }
+
+    pub fn toggle_strikethrough(&mut self, _: &ToggleStrikethrough, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextEditEvent::Toggle(TextToggle::Strikethrough));
+    }
+
+    /// Selected characters (character indices, end exclusive).
+    pub fn char_range(&self) -> (usize, usize) {
+        let content = self.content();
+        let r = self.range();
+        (fg_model::text_style::byte_to_char(&content, r.start), fg_model::text_style::byte_to_char(&content, r.end))
     }
 
     // ---- Mouse (positions in text-local coordinates) -------------------------

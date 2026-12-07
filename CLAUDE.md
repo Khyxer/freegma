@@ -89,11 +89,27 @@ crates/
 - **`move_nodes`:** `index` cuenta entre los *otros* hijos del padre (vale para varias capas);
   `keep_position` conserva la posición en la página (lo usa el panel de capas).
 
+- **Texto:** fontique carga las fuentes del sistema (más Inter incluida). `fg_render::text::list_fonts()`
+  escanea una vez (OnceLock; la app lo precalienta en un hilo) y alimenta `list_fonts`, el selector y
+  `missing_font` en `get_tree`. Estilos mixtos: `text_style_ranges` (índices de **carácter**, fin
+  exclusivo, ordenados y sin solaparse; solo lo que difiere de la capa). Lógica pura en
+  `fg-model/src/text_style.rs` (`set_range_style`, `range_style` con "Mixed", `normalize`,
+  `adjust_for_edit`). Al cambiar `characters` sin rangos en el mismo patch, el engine (`text_patch`)
+  ajusta los rangos con un diff por carácter (lo insertado hereda el estilo del carácter anterior,
+  o del siguiente al inicio) y renombra la capa si seguía llamándose como su contenido (como
+  Figma). `set_text_style` sin start/end cambia la capa y quita esos campos de los rangos. En el
+  render cada rango con fills propios usa su brush (`TextLayout = Layout<u32>`); `text_case` se aplica
+  carácter a carácter conservando la longitud en bytes (los offsets del editor siguen valiendo).
+- **Selección en el canvas (como Figma):** los frames/componentes/sets de primer nivel son
+  "transparentes": el clic elige el hijo directo; el frame se elige por su etiqueta de nombre, desde
+  el panel de capas o si está vacío. Si el frame ya está seleccionado, arrastrar su área vacía lo
+  mueve. Pellizco del touchpad = zoom (`on_pinch`; Wayland da escala absoluta, se acumula en
+  `pinch_scale`).
 - **Esquemas MCP:** las descripciones que ven los agentes salen de los doc comments (`props!`,
   `commands.rs`). `Paint`, `Effect`, `NodeSpec` y `UpdateSpec` tienen `JsonSchema` escrito a mano
   para que sea compacto; `UpdateSpec` no repite las propiedades (remite a create_nodes) y
   `fg-mcp` pasa `compact_schema` a todas las tools (quita `format`, `title`, `$schema`). Al agregar
-  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~39 KB hoy).
+  campos, revisa el tamaño con `scripts/dev/mcp_client.py` (línea "tools/list size"; ~43 KB hoy).
 
 ## Mapa rápido de archivos
 
@@ -186,10 +202,17 @@ Hecho:
   (Ctrl+Shift+H/L), Shift+1 encuadra la página y Shift+2 la selección;
 - alinear y distribuir (barra arriba del panel de propiedades, Alt+A/H/D/W/V/S, Alt+Shift+H/V),
   comandos `align_nodes`, `distribute_nodes`, `reorder_nodes` (también para agentes);
+- clic en el canvas como Figma (hijos de frames de primer nivel, etiqueta del frame) y zoom con
+  pellizco del touchpad (corregido tras la prueba a mano del 2026-12-07);
+- texto: fuentes del sistema (`list_fonts`, selector con búsqueda, desplegable de estilo con los
+  pesos disponibles + cursiva, aviso de fuente que falta), `italic`, `text_decoration`, `text_case`,
+  estilos mixtos por rango (`set_text_style`, `text_style_ranges`), panel que aplica a la selección
+  dentro del texto (fuente, estilo, tamaño, espaciado, decoración, caso y relleno) y Ctrl+B/I/U y
+  Ctrl+Shift+X al editar; las capas de texto se nombran por su contenido;
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~60 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~63 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -203,37 +226,30 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Alinear, radios por esquina, constraints (8) | ~65 % (faltan constraints) |
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
-| Texto (10) | ~40 % (solo Inter, un estilo por capa) |
+| Texto (10) | ~70 % (falta paragraph_spacing, listas, line_height por rango, estilo pendiente al escribir) |
 | Estilos y variables (10) | 0 % |
 | Grids, reglas y guías (4) | 0 % |
 
 **Próxima sesión: empezar aquí.**
-1. Pedir al usuario la prueba a mano del punto 1 (sin verificar en pantalla): arrastrar capas en el
-   panel (encima/dentro/debajo y sobre una página), menú de clic derecho (canvas, capas, páginas),
-   barra de alinear/distribuir, renombrar (doble clic, Ctrl+R), radios por esquina, diálogos de
-   abrir/guardar/exportar. Corregir lo que falle antes de seguir.
-2. Luego, el punto 2 de la hoja de ruta: **texto en serio**. Estado actual: un solo estilo por capa
-   TEXT (`font_family`, `font_size`, `font_weight`, `line_height`, `letter_spacing`, `text_align`,
-   `text_auto_resize`); Parley renderiza (`fg-render/src/text.rs`) con Inter incluida, registrada
-   en la `Collection` de fontique (hay un test que exige que se resuelva Inter y no una del
-   sistema); edición en el canvas en `fg-app/src/text_edit.rs`. Plan propuesto (decidir con el
-   usuario al empezar):
-   - Fuentes del sistema: activar las fuentes del sistema en fontique, listar familias y pesos/
-     estilos disponibles, selector con búsqueda en el panel (reutilizar `dropdown`), aviso de
-     fuente que falta y comando `list_fonts` para agentes. Cuidado: el render de workers y el
-     export deben resolver las mismas fuentes.
-   - Estilos mixtos (como `getStyledTextSegments`/`setRange*` de Figma): `characters` + runs de
-     estilo por rango sobre el texto (decidir unidades: Figma usa UTF-16; nosotros probablemente
-     índices de char o bytes con conversión en la API). Los runs deben ajustarse al insertar/borrar
-     en `text_edit.rs`, entrar en el formato `.fgm`, en `get_tree` (compacto) y en undo; el panel
-     muestra "Mixed" como ya hace con los radios.
-   - Después: `text_decoration`, `text_case`, `paragraph_spacing`, listas.
+1. Pedir al usuario la prueba a mano de lo que sigue sin probar en pantalla:
+   - del bloque 1: arrastrar capas en el panel (encima/dentro/debajo, sobre una página), menú de clic
+     derecho, barra de alinear/distribuir, renombrar, radios por esquina, diálogos de archivo;
+   - el clic en frames (hijos directos, etiqueta del nombre, arrastrar un frame seleccionado) y el
+     pellizco del touchpad;
+   - texto: selector de fuentes (buscar, Enter elige la primera), desplegable de estilo, seleccionar
+     parte del texto en el canvas y cambiar fuente/tamaño/color/decoración/caso desde el panel,
+     Ctrl+B/I/U, y que al escribir los rangos se muevan bien.
+   Corregir lo que falle antes de seguir.
+2. Cerrar texto: `paragraph_spacing` (Parley no lo trae: desplazar líneas tras cada salto de párrafo,
+   también en caret/hit-testing de `text_edit.rs`), estilo pendiente al escribir (Ctrl+B con el
+   cursor sin selección), listas. Luego el punto 3 de la hoja de ruta: **estilos y variables**.
 
 Hoja de ruta a 100 % (en orden):
 1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendientes menores:
    duplicar páginas, reordenar páginas arrastrando, selección por rango con Shift y teclado en el
    panel de capas, autoscroll al arrastrar, multi-ventana/archivos recientes.
-2. Texto: fuentes del sistema, estilos mixtos, decoración/caso.
+2. ~~Texto: fuentes del sistema, estilos mixtos, decoración/caso~~ (hecho el 2026-12-07, falta prueba
+   a mano). Pendiente: paragraph_spacing, listas, estilo pendiente al escribir.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
 5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
@@ -241,6 +257,14 @@ Hoja de ruta a 100 % (en orden):
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
+- Texto: sin `paragraph_spacing` ni listas; `line_height` no se puede variar por rango; Ctrl+B sin
+  selección no deja un estilo "pendiente" para lo que se escriba; el relleno degradado de un rango
+  se calcula sobre el box entero de la capa; `text_case` no cambia caracteres cuya mayúscula ocupa
+  otro largo en bytes (p. ej. ß); el escaneo de fuentes tarda ~1 s (en segundo plano en la app,
+  pero el primer `get_tree` headless lo paga); los documentos con fuentes del sistema se ven con la
+  de respaldo en otra máquina (aviso `missing_font`, como Figma). Las capas de texto dentro de
+  instancias guardan `text_style_ranges` del componente aunque se sobrescriba `characters` (el
+  render los recorta, pero pueden quedar desalineados).
 - Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
   en la misma ventana (no hay varias ventanas ni archivos recientes); dos instancias sin archivo
@@ -251,7 +275,8 @@ Deuda conocida:
 - `sync_instances` recorre todo el documento buscando instancias; falta un índice.
 - Índice espacial para el culling de tiles.
 - Las rotaciones de padres no se consideran al mover o crear dentro de frames rotados.
-- `tools/list` del MCP pesa ~39 KB (bajó de 50 KB; +2 KB por reorder/align/distribute y radios). Lo que más pesa ahora es `create_nodes`
+- `tools/list` del MCP pesa ~43 KB (bajó de 50 KB; +2 KB por reorder/align/distribute y radios, +4 KB
+  por texto: list_fonts, set_text_style y los esquemas compactos de rangos). Lo que más pesa ahora es `create_nodes`
   (~15 KB, el esquema completo de propiedades) y `NodeKind` con sus descripciones.
 - Efectos: `BACKGROUND_BLUR` se guarda pero no se dibuja (Vello CPU no da acceso al fondo);
   faltan `showShadowBehindNode`, blend mode por efecto y por pintura, y `LINEAR_BURN` se
