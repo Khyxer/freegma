@@ -87,6 +87,14 @@ crates/
   (`fg-app/src/layout_ui.rs`, Ctrl+Shift+4), no en el render. Panel: secciones Constraints, Layout
   grid (campos `grid:<i>:<campo>`), wrap/min/max en Auto layout y "Variables" (vincular cualquier
   propiedad numérica/booleana/texto/color en dos pasos).
+- **Edición de vectores (varios puntos):** `VectorEdit.selected` es un `Vec<PointRef>`; Shift+clic,
+  marquesina (`Drag::VectorMarquee`), Ctrl+A, mover/borrar/flechas sobre todos (`move_anchors`,
+  `delete_anchors`); Ctrl+arrastrar un segmento lo dobla (`bend_segment`). Doble clic o Enter sobre
+  RECTANGLE/ELLIPSE lo aplana y entra a editar (`enter_vector_edit`). La pluma sobre un extremo de un
+  subpath abierto lo continúa (`vector_edit::begin_continue`, `PenTarget`; si se continúa desde el
+  primer punto se sostiene invertido); P dentro de la edición y clic en vacío abre un subpath nuevo.
+  Alt rompe la simetría del tirador. Snap de anclas/pluma a las otras anclas (`anchor_targets`) y a
+  los hermanos; Ctrl lo desactiva.
 - **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
   offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
   regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
@@ -265,14 +273,14 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~80 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~82 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
 |---|---|
 | Canvas, navegación, selección, snapping (10) | ~85 % |
 | Componentes y variantes (10) | ~85 % |
-| Formas, vectores, pluma, booleanas, máscaras (10) | ~80 % |
+| Formas, vectores, pluma, booleanas, máscaras (10) | ~90 % (falta prueba a mano) |
 | Rellenos, gradientes, efectos, imágenes (10) | ~80 % |
 | Panel de capas y páginas (8) | ~92 % (falta prueba a mano; sin ←/→ para plegar) |
 | Auto layout (8) | ~90 % (falta prueba a mano; wrap vertical no existe en Figma tampoco) |
@@ -299,6 +307,8 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      o de efecto de un estilo lo despliega para editar todos sus valores.
    - layout: constraints al redimensionar un frame, wrap/row gap/min-max en Auto layout, sección
      Layout grid y su dibujo (Ctrl+Shift+4 los oculta); reglas (Shift+R) y guías (crear, mover, borrar).
+   - vectores: doble clic en rectángulo/elipse, Shift+clic y marquesina de anclas, Ctrl+A, flechas,
+     borrar varias, P sobre un extremo para continuar, Alt al crear puntos, Ctrl+arrastrar un segmento.
    - páginas y capas: duplicar página (menú), arrastrar páginas, Shift/Ctrl+clic en capas, Alt+clic en
      la flecha, scroll a la selección, autoscroll, Tab/Shift+Tab/Enter/Shift+Enter/`\`, Ctrl+A; botón
      File (recientes) y `fg exec --live '{"command":"save"}'`.
@@ -314,7 +324,8 @@ Hoja de ruta a 100 % (en orden):
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 4. ~~Constraints, layout grids, reglas y guías, auto layout wrap y min/max~~ (hecho el 2026-12-07).
 5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
-6. Edición de vectores: varios puntos, pluma que continúa paths abiertos.
+6. ~~Edición de vectores: varios puntos, pluma que continúa paths abiertos~~ (hecho el 2026-12-07,
+   falta prueba a mano).
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
@@ -352,14 +363,16 @@ Deuda conocida:
 - Máscaras: solo de contorno (Figma por defecto usa alfa); una máscara directamente en la página
   no recorta (usar un grupo); el hit-testing no respeta la máscara; la máscara de un grupo/texto
   usa su box.
-- Pluma: sin probar a mano todavía (no hay inyección de mouse); no hace snapping a otros
-  objetos; no continúa paths existentes ni permite romper la simetría de handles (Alt).
+- Pluma: sin probar a mano todavía (no hay inyección de mouse); al continuar un path solo se ve la
+  vista previa de la pluma (no el resto del vector); sin indicación de extremos continuables; no se
+  puede arrastrar el tirador en el mismo clic que continúa.
 - Vectores: se re-parsean los paths en cada render (cachear si pesa); con varios paths se usa
   la regla de relleno del primero; `spread` de sombras no aplica a vectores; no hay redes
   vectoriales (vertices/segments).
-- Edición de puntos: sin probar a mano (solo tests y captura del dibujo); un solo punto
-  seleccionado; sin snapping de puntos; doble clic sobre un segmento inserta un punto y luego
-  alterna su tipo; los rectángulos/elipses no se convierten a vector al hacer doble clic.
+- Edición de puntos: sin probar a mano (solo tests y captura del dibujo); doble clic sobre un
+  segmento inserta un punto y luego alterna su tipo; la marquesina elige solo anclas; doblar un
+  segmento no conserva la simetría de los puntos suaves vecinos; un rectángulo con radio se aplana
+  en curvas.
 - Imágenes: falta editar el recorte (CROP) sobre el canvas; la primera decodificación de una
   imagen grande puede bloquear el hilo de UI si le toca un tile síncrono (precalentar en
   segundo plano); copiar y pegar entre documentos no lleva las imágenes; `fg exec add_image`

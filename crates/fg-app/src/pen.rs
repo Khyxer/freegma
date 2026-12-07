@@ -3,8 +3,11 @@
 //!
 //! Interaction (like Figma): click adds a corner point; click and drag adds a
 //! smooth point whose handles mirror the drag; clicking the first point
-//! closes the path; Enter or Escape finishes an open path.
+//! closes the path; Alt while dragging breaks the handle symmetry; Enter or
+//! Escape finishes an open path. A pen can also continue an existing open
+//! subpath of a vector (see `PenTarget` and `vector_edit::begin_continue`).
 
+use fg_model::NodeId;
 use kurbo::{BezPath, Point, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,6 +16,17 @@ pub struct Anchor {
     /// Incoming and outgoing handles (absolute positions); `None` = corner.
     pub handle_in: Option<Point>,
     pub handle_out: Option<Point>,
+}
+
+/// Where a pen that edits an existing vector writes its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PenTarget {
+    pub id: NodeId,
+    pub path: usize,
+    /// Subpath being continued; `None` = the pen's path is a new subpath.
+    pub sub: Option<usize>,
+    /// The subpath was continued from its first point, so the pen holds it reversed.
+    pub reversed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -25,12 +39,22 @@ pub struct Pen {
     pub closed: bool,
     /// Mouse position while not dragging, for the preview segment.
     pub hover: Option<Point>,
+    /// Set when the pen edits an existing vector instead of making a new one.
+    pub target: Option<PenTarget>,
+    /// Handles of the drag target when the press happened (restored by tiny
+    /// drags, and the incoming handle while Alt is held).
+    drag_start: (Option<Point>, Option<Point>),
 }
 
 /// Drags shorter than this (page units at the current zoom) count as clicks.
 const MIN_HANDLE: f64 = 0.5;
 
 impl Pen {
+    /// A pen that edits an existing vector, starting from `anchors`.
+    pub fn with_target(anchors: Vec<Anchor>, target: PenTarget) -> Pen {
+        Pen { anchors, target: Some(target), ..Default::default() }
+    }
+
     /// Mouse down at `p`. `near_first` tells whether the press hit the first anchor.
     pub fn press(&mut self, p: Point, near_first: bool) {
         if near_first && self.anchors.len() >= 2 {
@@ -40,12 +64,15 @@ impl Pen {
             self.anchors.push(Anchor { p, handle_in: None, handle_out: None });
             self.drag_target = self.anchors.len() - 1;
         }
+        let a = &self.anchors[self.drag_target];
+        self.drag_start = (a.handle_in, a.handle_out);
         self.dragging = true;
     }
 
     /// Mouse moved to `p`. While dragging, shapes the target anchor's handles
-    /// (outgoing at `p`, incoming mirrored). `constrain` snaps the handle to 45°.
-    pub fn moved(&mut self, p: Point, constrain: bool) {
+    /// (outgoing at `p`, incoming mirrored, or untouched when `independent`,
+    /// i.e. Alt). `constrain` snaps the handle to 45°.
+    pub fn moved(&mut self, p: Point, constrain: bool, independent: bool) {
         if !self.dragging {
             self.hover = Some(p);
             return;
@@ -56,11 +83,10 @@ impl Pen {
             d = snap_45(d);
         }
         if d.hypot() < MIN_HANDLE {
-            a.handle_in = None;
-            a.handle_out = None;
+            (a.handle_in, a.handle_out) = self.drag_start;
         } else {
             a.handle_out = Some(a.p + d);
-            a.handle_in = Some(a.p - d);
+            a.handle_in = if independent { self.drag_start.0 } else { Some(a.p - d) };
         }
     }
 
@@ -144,16 +170,39 @@ mod tests {
         let mut pen = Pen::default();
         click(&mut pen, 0.0, 0.0, false);
         pen.press(Point::new(100.0, 0.0), false);
-        pen.moved(Point::new(100.0, 50.0), false);
+        pen.moved(Point::new(100.0, 50.0), false, false);
         pen.release();
         let a = pen.anchors[1];
         assert_eq!((a.handle_out, a.handle_in), (Some(Point::new(100.0, 50.0)), Some(Point::new(100.0, -50.0))));
         assert_eq!(fg_model::path_to_svg(&pen.path(None)), "M 0 0 C 0 0 100 -50 100 0");
         // A tiny drag is a click: corner point.
         pen.press(Point::new(200.0, 0.0), false);
-        pen.moved(Point::new(200.1, 0.0), false);
+        pen.moved(Point::new(200.1, 0.0), false, false);
         pen.release();
         assert_eq!(pen.anchors[2].handle_out, None);
+    }
+
+    #[test]
+    fn alt_drag_breaks_symmetry_and_tiny_drags_keep_handles() {
+        let mut pen = Pen::default();
+        click(&mut pen, 0.0, 0.0, false);
+        pen.press(Point::new(100.0, 0.0), false);
+        pen.moved(Point::new(100.0, 50.0), false, true);
+        pen.release();
+        let a = pen.anchors[1];
+        assert_eq!((a.handle_out, a.handle_in), (Some(Point::new(100.0, 50.0)), None));
+        // Alt toggled mid-drag: mirrored again.
+        pen.press(Point::new(200.0, 0.0), false);
+        pen.moved(Point::new(200.0, 20.0), false, true);
+        pen.moved(Point::new(200.0, 20.0), false, false);
+        assert_eq!(pen.anchors[2].handle_in, Some(Point::new(200.0, -20.0)));
+        pen.release();
+        // Pressing an existing handled anchor (closing) and not dragging keeps it.
+        pen.press(Point::new(0.0, 0.0), true);
+        pen.anchors[0].handle_out = Some(Point::new(0.0, 30.0));
+        pen.drag_start = (None, pen.anchors[0].handle_out);
+        pen.moved(Point::new(0.1, 0.0), false, false);
+        assert_eq!(pen.anchors[0].handle_out, Some(Point::new(0.0, 30.0)));
     }
 
     #[test]
