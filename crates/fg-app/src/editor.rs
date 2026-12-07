@@ -13,7 +13,7 @@ use fg_model::{Document, NodeId, NodeKind};
 use fg_render::Camera;
 use gpui::{
     Bounds, Context, CursorStyle, ElementInputHandler, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Window, canvas, div,
+    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Window, canvas, div,
     prelude::*, px, rgb,
 };
 use kurbo::{Affine, Point as KPoint, Rect, Vec2};
@@ -57,6 +57,8 @@ pub struct Editor {
     drag: Option<Drag>,
     gesture_seq: u64,
     space_down: bool,
+    /// Absolute scale of the touchpad pinch in progress.
+    pinch_scale: f64,
     pub(crate) needs_fit: bool,
     cursor: CursorStyle,
     pub(crate) text_edit: Option<(Entity<TextEdit>, Subscription)>,
@@ -150,6 +152,7 @@ impl Editor {
             drag: None,
             gesture_seq: 0,
             space_down: false,
+            pinch_scale: 1.0,
             needs_fit: true,
             cursor: CursorStyle::Arrow,
             text_edit: None,
@@ -303,6 +306,10 @@ impl Editor {
 
     /// Top-most layer under a page point. `deep` returns the innermost layer
     /// instead of the top-level one (Ctrl+click / double-click, like Figma).
+    ///
+    /// Like Figma, top-level frames (and components/sets) are see-through: a
+    /// click inside one picks its direct child; the frame itself is only
+    /// picked by its name label, from the layers panel, or when it is empty.
     fn hit_test(&self, p: KPoint, deep: bool) -> Option<NodeId> {
         let engine = self.engine.borrow();
         let doc = engine.document();
@@ -324,7 +331,51 @@ impl Editor {
             (inside && n.kind != NodeKind::Group).then_some(id)
         }
         let page = doc.node(engine.current_page()).ok()?;
-        page.children.iter().rev().find_map(|c| hit(doc, *c, p, deep))
+        page.children.iter().rev().find_map(|c| {
+            let n = doc.get(*c)?;
+            if deep || !see_through(n) {
+                return hit(doc, *c, p, deep);
+            }
+            if !n.props.visible || n.props.locked {
+                return None;
+            }
+            let inside = n.local_rect().contains(doc.page_transform(*c).inverse() * p);
+            if !inside && n.props.clips_content {
+                return None;
+            }
+            n.children.iter().rev().find_map(|cc| hit(doc, *cc, p, false)).or_else(|| (inside && n.children.is_empty()).then_some(*c))
+        })
+    }
+
+    /// Top-level frame whose name label (drawn above it) is under a window point.
+    fn frame_label_at(&self, wp: Point<Pixels>) -> Option<NodeId> {
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let t = self.page_to_window();
+        let (x, y) = (f32::from(wp.x) as f64, f32::from(wp.y) as f64);
+        let page = doc.node(engine.current_page()).ok()?;
+        page.children.iter().rev().copied().find(|c| {
+            let Some(n) = doc.get(*c) else { return false };
+            if !n.kind.is_frame_like() || !n.props.visible || n.props.locked {
+                return false;
+            }
+            let a = t * KPoint::new(n.props.x, n.props.y);
+            // Approximate label width (11 px Inter), never wider than the frame.
+            let frame_w = n.props.width * self.camera.get().zoom;
+            let w = (n.props.name.chars().count() as f64 * 6.5 + 16.0).min(frame_w.max(24.0));
+            x >= a.x && x <= a.x + w && y >= a.y - 20.0 && y <= a.y
+        })
+    }
+
+    /// A selected top-level frame containing `p`: clicking its empty area
+    /// keeps it selected and drags it (instead of starting a marquee).
+    fn selected_frame_at(&self, p: KPoint) -> Option<NodeId> {
+        let engine = self.engine.borrow();
+        let doc = engine.document();
+        let page = engine.current_page();
+        engine.selection().iter().copied().find(|id| {
+            doc.get(*id).is_some_and(|n| n.parent == Some(page) && see_through(n) && !n.props.locked && n.local_rect().contains(doc.page_transform(*id).inverse() * p))
+        })
     }
 
     pub(crate) fn frame_at_point(&self, p: KPoint) -> NodeId {
@@ -915,6 +966,23 @@ impl Editor {
         cx.notify();
     }
 
+    /// Touchpad pinch: spread the fingers to zoom in, pinch to zoom out.
+    fn on_pinch(&mut self, ev: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let o = self.canvas_bounds.get().origin;
+        let (x, y) = (f32::from(ev.position.x - o.x) as f64, f32::from(ev.position.y - o.y) as f64);
+        // Wayland reports the change of an absolute scale (1.0 at the start).
+        if ev.phase != gpui::TouchPhase::Moved {
+            self.pinch_scale = 1.0;
+            return;
+        }
+        let prev = self.pinch_scale;
+        self.pinch_scale = (prev + ev.delta as f64).max(0.01);
+        let mut c = self.camera.get();
+        c.zoom_at(x, y, self.pinch_scale / prev);
+        self.camera.set(c);
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let pan = ev.button == MouseButton::Middle || (ev.button == MouseButton::Left && (self.space_down || self.tool == Tool::Hand));
         if pan {
@@ -1000,7 +1068,7 @@ impl Editor {
         self.finish_pen(cx);
         self.vector_edit = None;
         let p = self.page_point(ev.position);
-        let hit = self.hit_test(p, ev.modifiers.control || ev.modifiers.platform);
+        let hit = self.frame_label_at(ev.position).or_else(|| self.hit_test(p, ev.modifiers.control || ev.modifiers.platform)).or_else(|| self.selected_frame_at(p));
         {
             let mut e = self.engine.borrow_mut();
             match hit {
@@ -1050,7 +1118,10 @@ impl Editor {
         }
         let ctrl = ev.modifiers.control || ev.modifiers.platform;
         let double = ev.click_count >= 2;
-        let hit = self.hit_test(p, ctrl || double);
+        let hit = match self.frame_label_at(ev.position) {
+            Some(frame) => Some(frame),
+            None => self.hit_test(p, ctrl || double).or_else(|| self.selected_frame_at(p)),
+        };
         if double && let Some(id) = hit {
             let kind = self.engine.borrow().document().get(id).map(|n| n.kind);
             if kind == Some(NodeKind::Text) {
@@ -1843,6 +1914,7 @@ impl Render for Editor {
                     .overflow_hidden()
                     .cursor(self.cursor)
                     .on_scroll(cx.listener(Self::on_scroll))
+                    .on_pinch(cx.listener(Self::on_pinch))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
@@ -1943,4 +2015,9 @@ mod tests {
         let v = resize(&s, Handle::SE, KPoint::new(200.0, 60.0), true);
         assert_eq!(v, json!({"x": 0.0, "y": 0.0, "width": 200.0, "height": 100.0}));
     }
+}
+
+/// Top-level containers whose children are picked directly by a click.
+fn see_through(n: &fg_model::Node) -> bool {
+    matches!(n.kind, NodeKind::Frame | NodeKind::Component | NodeKind::ComponentSet)
 }
