@@ -513,33 +513,43 @@ impl CpuRenderer {
 
     fn draw_text(&mut self, doc: &Document, p: &fg_model::Props, t: Affine) {
         let layout = crate::text::layout(p);
-        for paint in p.fills.iter().filter(|p| p.is_visible()) {
-            if let Paint::Solid { color, opacity, .. } = paint {
-                self.ctx.set_paint(to_color(*color, *opacity as f32));
-                self.fill_glyphs(&layout, t);
-                continue;
+        // Brush 0 = the layer's fills; brush i + 1 = fills of style range i.
+        let groups = std::iter::once((0u32, &p.fills))
+            .chain(p.text_style_ranges.iter().enumerate().filter_map(|(i, r)| r.style.fills.as_ref().map(|f| (i as u32 + 1, f))));
+        for (brush, fills) in groups {
+            for paint in fills.iter().filter(|p| p.is_visible()) {
+                if let Paint::Solid { color, opacity, .. } = paint {
+                    self.ctx.set_paint(to_color(*color, *opacity as f32));
+                    self.fill_glyphs(&layout, t, brush);
+                    continue;
+                }
+                // Gradient: paint the text box, keeping only what falls inside the glyphs.
+                self.ctx.set_transform(Affine::IDENTITY);
+                self.ctx.push_layer(None, None, None, None, None);
+                self.ctx.set_paint(AlphaColor::<Srgb>::BLACK);
+                self.fill_glyphs(&layout, t, brush);
+                self.ctx.set_transform(Affine::IDENTITY);
+                self.ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
+                let pad = p.font_size;
+                let area = Rect::new(-pad, -pad, p.width + pad, p.height + pad).to_path(0.1);
+                self.draw_paint(doc, paint, t, p.width, p.height, Shape::Fill(&area));
+                self.ctx.pop_layer();
+                self.ctx.pop_layer();
             }
-            // Gradient: paint the text box, keeping only what falls inside the glyphs.
-            self.ctx.set_transform(Affine::IDENTITY);
-            self.ctx.push_layer(None, None, None, None, None);
-            self.ctx.set_paint(AlphaColor::<Srgb>::BLACK);
-            self.fill_glyphs(&layout, t);
-            self.ctx.set_transform(Affine::IDENTITY);
-            self.ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
-            let pad = p.font_size;
-            let area = Rect::new(-pad, -pad, p.width + pad, p.height + pad).to_path(0.1);
-            self.draw_paint(doc, paint, t, p.width, p.height, Shape::Fill(&area));
-            self.ctx.pop_layer();
-            self.ctx.pop_layer();
         }
     }
 
-    /// Draws the glyphs of `layout` with the current paint.
-    fn fill_glyphs(&mut self, layout: &parley::Layout<()>, t: Affine) {
+    /// Draws the glyphs (and underlines/strikethroughs) of `layout` that use
+    /// `brush`, with the current paint.
+    fn fill_glyphs(&mut self, layout: &crate::text::TextLayout, t: Affine, brush: u32) {
         self.ctx.set_transform(t);
         for line in layout.lines() {
             for item in line.items() {
                 let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
+                let style = run.style();
+                if style.brush != brush {
+                    continue;
+                }
                 let r = run.run();
                 let glyphs = run.positioned_glyphs().map(|g| vello_cpu::Glyph { id: g.id, x: g.x, y: g.y });
                 let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
@@ -550,6 +560,19 @@ impl CpuRenderer {
                     .hint(false)
                     .fill_glyphs(glyphs)
                     .ok();
+                let m = r.font_metrics();
+                for (deco, offset, size) in [
+                    (&style.underline, m.underline_offset, m.underline_size),
+                    (&style.strikethrough, m.strikethrough_offset, m.strikethrough_size),
+                ] {
+                    if let Some(d) = deco {
+                        let offset = d.offset.unwrap_or(offset) as f64;
+                        let size = (d.size.unwrap_or(size) as f64).max(1.0 / 16.0);
+                        let y = run.baseline() as f64 - offset;
+                        let x = run.offset() as f64;
+                        self.ctx.fill_rect(&Rect::new(x, y, x + run.advance() as f64, y + size));
+                    }
+                }
             }
         }
     }

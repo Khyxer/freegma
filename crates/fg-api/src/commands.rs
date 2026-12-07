@@ -408,6 +408,21 @@ pub struct CreateImageParams {
     pub scale_mode: Option<fg_model::ScaleMode>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetTextStyleParams {
+    /// TEXT layers to change.
+    pub ids: Vec<NodeRef>,
+    /// First character (index, inclusive). Omit start and end for the whole text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<usize>,
+    /// End character (index, exclusive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<usize>,
+    /// Properties to set: font_family, font_size, font_weight, italic, letter_spacing, text_decoration, text_case, fills.
+    pub style: fg_model::TextStyle,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListFontsParams {
@@ -429,7 +444,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
                 "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
-                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts"
+                "set_current_page", "set_selection", "add_image", "create_image", "get_tree", "get_nodes", "find_nodes", "get_document", "get_selection", "list_fonts", "set_text_style"
             ]}},
             "required": ["command"]
         }
@@ -471,6 +486,7 @@ pub enum Command {
     SetCurrentPage(SetCurrentPageParams),
     GetSelection(Empty),
     ListFonts(ListFontsParams),
+    SetTextStyle(SetTextStyleParams),
     SetSelection(SetSelectionParams),
     Batch(BatchParams),
     Undo(Empty),
@@ -506,6 +522,7 @@ impl Command {
                 | Command::SetComponentProperties(_)
                 | Command::CreatePage(_)
                 | Command::CreateImage(_)
+                | Command::SetTextStyle(_)
                 | Command::Batch(_)
         )
     }
@@ -543,6 +560,7 @@ impl Command {
             Command::SetCurrentPage(_) => "set_current_page",
             Command::GetSelection(_) => "get_selection",
             Command::ListFonts(_) => "list_fonts",
+            Command::SetTextStyle(_) => "set_text_style",
             Command::SetSelection(_) => "set_selection",
             Command::Batch(_) => "batch",
             Command::Undo(_) => "undo",

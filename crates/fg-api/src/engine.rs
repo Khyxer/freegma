@@ -315,6 +315,12 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
     let id = tx.doc.alloc_id();
     let mut props = spec.kind.default_props();
     props.apply(&spec.props);
+    if spec.kind == NodeKind::Text {
+        if spec.props.name.is_none() && !props.characters.is_empty() {
+            props.name = text_layer_name(&props.characters);
+        }
+        props.text_style_ranges = fg_model::text_style::normalize(&props.text_style_ranges, &props);
+    }
     tx.apply(Op::Insert { id, kind: spec.kind, parent, index, props: Box::new(props) })?;
     fit_text(tx, id)?;
     if let Some(r) = &spec.reference {
@@ -336,6 +342,40 @@ fn create(tx: &mut Tx, spec: NodeSpec, parent: NodeId, index: usize, out: &mut V
     }
     out.push(entry);
     Ok(id)
+}
+
+/// Figma names text layers after their content.
+fn text_layer_name(characters: &str) -> String {
+    let flat: String = characters.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut name: String = flat.chars().take(64).collect();
+    if name.is_empty() {
+        name = "Text".into();
+    }
+    name
+}
+
+/// Text layer edits: style ranges follow changes of `characters` and stay
+/// valid; layers still named after their content are renamed (Figma's
+/// auto rename).
+fn text_patch(old: &fg_model::Props, patch: &mut PropsPatch) {
+    use fg_model::text_style;
+    if let Some(chars) = &patch.characters {
+        if patch.text_style_ranges.is_none() && !old.text_style_ranges.is_empty() {
+            patch.text_style_ranges = Some(text_style::adjust_for_edit(&old.text_style_ranges, &old.characters, chars));
+        }
+        let auto_named = old.name == text_layer_name(&old.characters) || (old.characters.is_empty() && old.name == "Text");
+        if patch.name.is_none() && auto_named {
+            patch.name = Some(text_layer_name(chars));
+        }
+    }
+    let mut new = old.clone();
+    new.apply(patch);
+    if !new.text_style_ranges.is_empty() {
+        let norm = text_style::normalize(&new.text_style_ranges, &new);
+        if norm != new.text_style_ranges {
+            patch.text_style_ranges = Some(norm);
+        }
+    }
 }
 
 /// Copies a subtree as new nodes under `parent` at `index`; returns the new root id.
@@ -1356,6 +1396,9 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                         }
                     }
                 }
+                if node.kind == NodeKind::Text {
+                    text_patch(&node.props, &mut patch);
+                }
                 let is_inst_root = node.kind == NodeKind::Instance && enclosing_instance(tx.doc, id).is_none();
                 if patch.component_id.is_some() && node.kind != NodeKind::Instance {
                     return Err(ApiError::Invalid("component_id can only be changed on an instance (to swap it)".into()));
@@ -1904,6 +1947,47 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
         Command::GetSelection(_) => {
             let nodes: Vec<Value> = tx.selection.iter().filter_map(|id| tx.doc.get(*id)).map(|n| tree::node_json(tx.doc, n)).collect();
             Value::Array(nodes)
+        }
+        Command::SetTextStyle(p) => {
+            if p.style.is_empty() {
+                return Err(ApiError::Invalid("style is empty; set at least one of font_family, font_size, font_weight, italic, letter_spacing, text_decoration, text_case, fills".into()));
+            }
+            let mut updates = vec![];
+            for r in &p.ids {
+                let id = tx.resolve(r)?;
+                let n = tx.doc.node(id)?;
+                if n.kind != NodeKind::Text {
+                    return Err(ApiError::Invalid(format!("{id} is a {}, not a TEXT layer", n.kind)));
+                }
+                let len = n.props.characters.chars().count();
+                let start = p.start.unwrap_or(0).min(len);
+                let end = p.end.unwrap_or(len).min(len);
+                if start > end {
+                    return Err(ApiError::Invalid(format!("start ({start}) is after end ({end})")));
+                }
+                let mut u = serde_json::Map::new();
+                u.insert("id".into(), id.to_string().into());
+                if start == 0 && end == len {
+                    // Whole text: the layer's own properties, without range overrides.
+                    if let Value::Object(m) = serde_json::to_value(&p.style).expect("serializable") {
+                        u.extend(m);
+                    }
+                    let ranges: Vec<fg_model::TextStyleRange> = n
+                        .props
+                        .text_style_ranges
+                        .iter()
+                        .map(|r| fg_model::TextStyleRange { start: r.start, end: r.end, style: r.style.clone().without(&p.style) })
+                        .collect();
+                    u.insert("text_style_ranges".into(), serde_json::to_value(ranges).expect("serializable"));
+                } else {
+                    let ranges = fg_model::text_style::set_range_style(&n.props, start, end, &p.style);
+                    u.insert("text_style_ranges".into(), serde_json::to_value(ranges).expect("serializable"));
+                }
+                updates.push(serde_json::from_value(Value::Object(u)).map_err(|e| ApiError::Invalid(e.to_string()))?);
+            }
+            let count = updates.len();
+            run(tx, Command::UpdateNodes(UpdateNodesParams { updates }))?;
+            json!({"updated": count})
         }
         Command::ListFonts(p) => {
             let q = p.query.as_deref().unwrap_or("").to_lowercase();

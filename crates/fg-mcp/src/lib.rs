@@ -345,6 +345,14 @@ impl FreegmaServer {
         self.call(Command::GetSelection(Empty {}), &peer).await
     }
 
+    #[tool(description = "Style part of a text (mixed styles, like Figma's setRange*): characters start..end \
+        (character indices, end exclusive) of TEXT layers get the given font_family, font_size, font_weight, italic, \
+        letter_spacing, text_decoration, text_case or fills. Omit start/end to style the whole text. \
+        Ranges are listed as text_style_ranges and follow later edits of characters.")]
+    async fn set_text_style(&self, p: Parameters<SetTextStyleParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::SetTextStyle(p.0), &peer).await
+    }
+
     #[tool(description = "Font families available for text (bundled Inter plus the fonts installed on this machine), \
         with their usable weights and whether an italic exists. Use a family exactly as listed in font_family; \
         text in a family that isn't installed is drawn with a fallback and marked missing_font.")]

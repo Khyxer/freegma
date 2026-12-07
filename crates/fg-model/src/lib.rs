@@ -9,12 +9,14 @@ mod document;
 mod images;
 mod ops;
 mod props;
+pub mod text_style;
 mod vector;
 
 pub use color::Color;
 pub use document::{Document, DocumentError, Node, NodeData};
 pub use images::{ImageAsset, MAX_IMAGE_SIDE, sample_png};
 pub use ops::Op;
+pub use text_style::{TextCase, TextDecoration, TextStyle, TextStyleRange};
 pub use vector::{VectorPath, WindingRule, has_open_subpath, parse_paths, path_to_svg, paths_bounds};
 pub use props::{
     BlendMode, ColorStop, IDENTITY, ImagePaint, ScaleMode, ComponentProperty, Effect, Gradient, Transform, Vector, ComponentPropertyKind, CounterAlign, LayoutMode, LayoutPositioning, LayoutSizing, Paint, PrimaryAlign, Props, PropsPatch, BooleanOperation, StrokeAlign, StrokeCap, StrokeJoin, TextAlign,

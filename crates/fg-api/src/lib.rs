@@ -54,7 +54,8 @@ Model
 - Images: create_image places a PNG/JPEG/WebP/GIF (absolute "path" or base64 "data") as a rectangle with an IMAGE fill. For an image fill on an existing layer, add_image returns an image_hash: {"type":"IMAGE","image_hash":"…","scale_mode":"FILL"} (FILL, FIT, CROP, TILE).
 - Shapes: boolean_operation combines sibling shapes (UNION, SUBTRACT, INTERSECT, EXCLUDE) into one painted shape; flatten_nodes turns it (or any shape/group) into a VECTOR. "is_mask": true on a layer clips the layers above it in the same group/frame to its shape (the mask itself isn't drawn).
 - "effects": DROP_SHADOW / INNER_SHADOW ({"color":"#00000040","offset":{"x":0,"y":4},"radius":8,"spread":0}), LAYER_BLUR ({"radius":4}). "blend_mode" uses Figma's names (MULTIPLY, SCREEN, OVERLAY…).
-- Text: font_family, font_size, font_weight, italic, line_height, letter_spacing, text_align, text_auto_resize. list_fonts shows the installed families and their weights.
+- Text: font_family, font_size, font_weight, italic, line_height, letter_spacing, text_decoration (UNDERLINE, STRIKETHROUGH), text_case (UPPER, LOWER, TITLE), text_align, text_auto_resize. list_fonts shows the installed families and their weights.
+- Mixed styles in one text: set_text_style with start/end (character indices), e.g. bold the first word: {"ids":["1:5"],"start":0,"end":5,"style":{"font_weight":700}}.
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 
 Auto layout (prefer it for UI: no coordinates to compute, content reflows)
@@ -112,7 +113,7 @@ mod tests {
         let tree = exec(&mut e, json!({"command": "get_tree"})).unwrap();
         let tree = tree.as_str().unwrap();
         assert!(tree.contains("FRAME 1:2 \"Card\" 0,0 320x200"), "{tree}");
-        assert!(tree.contains("TEXT 1:3 \"Text\" 16,16"), "{tree}");
+        assert!(tree.contains("TEXT 1:3 \"Hello\" 16,16"), "{tree}");
 
         // A different author's undo doesn't touch the agent's change.
         let r = e.execute(Command::Undo(Default::default()), "user").unwrap();
@@ -618,5 +619,38 @@ mod tests {
             }
             _ => panic!("expected image"),
         }
+    }
+    #[test]
+    fn mixed_text_styles() {
+        let mut e = Engine::new(Document::new(1));
+        let r = exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "TEXT", "characters": "Hello world"}]})).unwrap();
+        let id = r["created"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(r["created"][0]["name"], "Hello world", "text layers are named after their content");
+        let props = |e: &Engine| e.document().get(id.parse().unwrap()).unwrap().props.clone();
+        let w0 = props(&e).width;
+        exec(&mut e, json!({"command": "set_text_style", "ids": [id], "start": 6, "end": 11, "style": {"font_weight": 700, "font_size": 32}})).unwrap();
+        let p = props(&e);
+        assert_eq!(p.text_style_ranges.len(), 1);
+        assert_eq!((p.text_style_ranges[0].start, p.text_style_ranges[0].end), (6, 11));
+        assert!(p.height > 30.0 && p.width > w0, "auto-size follows the bigger range");
+        // Editing the text moves the range; the name follows the content.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": id, "characters": "Oh, Hello world!"}]})).unwrap();
+        let p = props(&e);
+        assert_eq!((p.text_style_ranges[0].start, p.text_style_ranges[0].end), (10, 16), "\"!\" typed after the bold word is bold");
+        assert_eq!(p.name, "Oh, Hello world!");
+        // Whole-text style becomes the layer's own and clears the overrides it covers.
+        exec(&mut e, json!({"command": "set_text_style", "ids": [id], "style": {"font_size": 20}})).unwrap();
+        let p = props(&e);
+        assert_eq!(p.font_size, 20.0);
+        assert_eq!(p.text_style_ranges[0].style.font_size, None);
+        assert_eq!(p.text_style_ranges[0].style.font_weight, Some(700));
+        exec(&mut e, json!({"command": "undo"})).unwrap();
+        assert_eq!(props(&e).text_style_ranges[0].style.font_size, Some(32.0));
+        // Invalid ranges from agents are cleaned up.
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": id, "text_style_ranges": [{"start": 3, "end": 99, "italic": true}, {"start": 0, "end": 2, "font_weight": 400}]}]})).unwrap();
+        let p = props(&e);
+        assert_eq!(p.text_style_ranges.len(), 1);
+        assert_eq!((p.text_style_ranges[0].start, p.text_style_ranges[0].end), (3, 16));
+        assert!(exec(&mut e, json!({"command": "set_text_style", "ids": [id], "start": 5, "end": 2, "style": {"italic": true}})).is_err());
     }
 }

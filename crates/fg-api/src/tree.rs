@@ -12,6 +12,9 @@ const TEXT_KEYS: &[&str] = &[
     "italic",
     "line_height",
     "letter_spacing",
+    "text_decoration",
+    "text_case",
+    "text_style_ranges",
     "text_align",
     "text_auto_resize",
 ];
@@ -201,6 +204,23 @@ fn compact_typed(o: &Map<String, Value>) -> Option<String> {
     Some(format!("{ty}({})", parts.join(" ")))
 }
 
+/// `0-5 font_weight=700; 6-11 fills=[#FF0000]` (start-end, then the overrides).
+fn compact_ranges(v: &Value) -> String {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|r| {
+            let mut s = format!("{}-{}", r.get("start").map_or_else(String::new, compact), r.get("end").map_or_else(String::new, compact));
+            for (k, v) in r.iter().filter(|(k, _)| *k != "start" && *k != "end") {
+                let _ = write!(s, " {k}={}", compact(v));
+            }
+            s
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Compact outline: `TYPE id "name" x,y w×h key=value...`, children indented.
 /// Only non-default properties are listed.
 pub fn tree_text(doc: &Document, id: NodeId, depth: Option<u32>) -> String {
@@ -263,6 +283,10 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
         _ => {}
     }
     for (k, v) in diff.iter().filter(|(k, _)| !["name", "x", "y", "width", "height", "visible"].contains(&k.as_str())) {
+        if k == "text_style_ranges" {
+            let _ = write!(out, " {k}=[{}]", compact_ranges(v));
+            continue;
+        }
         let _ = write!(out, " {k}={}", compact(v));
     }
     out.push('\n');

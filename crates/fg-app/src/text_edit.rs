@@ -9,7 +9,7 @@ use gpui::{
     Pixels, Point, UTF16Selection, Window, actions, point, px, rgb, rgba,
 };
 use kurbo::Affine;
-use parley::{Affinity, Cursor, Layout, Selection};
+use parley::{Affinity, Cursor, Selection};
 use serde_json::json;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -105,7 +105,7 @@ impl TextEdit {
         self.props().map(|p| p.characters).unwrap_or_default()
     }
 
-    fn layout(&self) -> Layout<()> {
+    fn layout(&self) -> fg_render::text::TextLayout {
         fg_render::text::layout(&self.props().unwrap_or_default())
     }
 

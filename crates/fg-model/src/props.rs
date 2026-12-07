@@ -163,6 +163,12 @@ props! {
     line_height: Option<f64> = None,
     /// Text only: extra spacing between letters, in pixels.
     letter_spacing: f64 = 0.0,
+    /// Text only: underline or strikethrough.
+    text_decoration: crate::TextDecoration = crate::TextDecoration::None,
+    /// Text only: shown letter case (the characters themselves don't change).
+    text_case: crate::TextCase = crate::TextCase::Original,
+    /// Text only: style overrides for character ranges ("mixed styles"): [{"start":0,"end":5,"font_weight":700,"fills":["#FF0000"]}]. start/end are character indices (end exclusive); a range may set font_family, font_size, font_weight, italic, letter_spacing, text_decoration, text_case, fills. Prefer set_text_style to edit them; they follow edits of characters automatically.
+    text_style_ranges: Vec<crate::TextStyleRange> = Vec::new(),
     /// Text only: horizontal alignment inside the text box.
     text_align: TextAlign = TextAlign::Left,
     /// Text only: how the text box sizes itself to its content.
