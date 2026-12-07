@@ -429,6 +429,13 @@ fn copy_subtree(tx: &mut Tx, src: NodeId, parent: NodeId, index: usize, offset: 
 }
 
 /// Bounds of a node's box in its parent's coordinates.
+/// Bounding box (x0, y0, x1, y1) of a path from fg-render.
+fn vello_shape_bbox(p: &fg_render::boolean::Path) -> (f64, f64, f64, f64) {
+    use fg_render::boolean::Shape as _;
+    let b = p.bounding_box();
+    (b.x0, b.y0, b.x1, b.y1)
+}
+
 fn bounds_in_parent(n: &fg_model::Node) -> kurbo::Rect {
     n.local_transform().transform_rect_bbox(n.local_rect())
 }
@@ -459,13 +466,26 @@ fn refit_groups(tx: &mut Tx) -> Result<(), ApiError> {
         if n.props.rotation != 0.0 {
             continue; // rotated groups keep their box (rare; avoids skewing children)
         }
-        let union = n
+        let children_union = n
             .children
             .iter()
             .filter_map(|c| tx.doc.get(*c))
             .map(bounds_in_parent)
             .reduce(|a, b| a.union(b))
             .expect("non-empty");
+        // Booleans fit their result (like Figma), unless it's empty.
+        let union = if n.kind == NodeKind::BooleanOperation {
+            use fg_render::boolean::boolean_path;
+            let path = boolean_path(tx.doc, n);
+            if path.elements().is_empty() {
+                children_union
+            } else {
+                let b = vello_shape_bbox(&path);
+                kurbo::Rect::new(round3(b.0), round3(b.1), round3(b.2), round3(b.3))
+            }
+        } else {
+            children_union
+        };
         let (gx, gy, gw, gh) = (n.props.x, n.props.y, n.props.width, n.props.height);
         if union.x0 == 0.0 && union.y0 == 0.0 && union.width() == gw && union.height() == gh {
             continue;

@@ -9,6 +9,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use vello_cpu::kurbo::{BezPath, PathEl};
 
+/// Path type of the results, and the trait for their bounding box.
+pub use vello_cpu::kurbo::{BezPath as Path, Shape};
+
 const CACHE_ENTRIES: usize = 1024;
 
 fn cache() -> &'static Mutex<HashMap<u64, Arc<BezPath>>> {

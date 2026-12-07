@@ -866,4 +866,20 @@ mod tests {
         let p = node_props(&e, &id);
         assert_eq!((p.height, p.line_height, p.text_style_ranges.len()), (h0, None, 0));
     }
+
+    #[test]
+    fn boolean_box_fits_the_result() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "x": 10, "y": 10, "width": 100, "height": 100},
+            {"type": "RECTANGLE", "x": 60, "y": 0, "width": 200, "height": 200}]})).unwrap();
+        let r = exec(&mut e, json!({"command": "boolean_operation", "ids": ["1:2", "1:3"], "operation": "SUBTRACT"})).unwrap();
+        let b = r["id"].as_str().unwrap().to_string();
+        assert_eq!(bx(&e, &b), (10.0, 10.0, 50.0, 100.0));
+        // Children keep their place on the page.
+        let base = e.document().page_bounds("1:2".parse().unwrap()).unwrap();
+        assert_eq!((base.x0, base.y0, base.width()), (10.0, 10.0, 100.0));
+        exec(&mut e, json!({"command": "update_nodes", "updates": [{"id": b, "boolean_operation": "UNION"}]})).unwrap();
+        assert_eq!(bx(&e, &b), (10.0, 0.0, 250.0, 200.0));
+    }
 }

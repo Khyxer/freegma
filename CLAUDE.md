@@ -356,8 +356,8 @@ Deuda conocida:
   aproxima con MULTIPLY. Los filtros de Vello CPU no admiten multihilo: el renderer cae a un
   contexto de un hilo cuando el subárbol tiene efectos.
 - Gradientes: falta editar los handles sobre el canvas (el panel solo rota 90°).
-- Booleanas: el box es la unión de los boxes de los hijos (Figma lo ajusta al resultado); el
-  texto dentro de una booleana se ignora (faltan contornos de glifos); seleccionar en el canvas
+- Booleanas: el box se ajusta al resultado (`refit_groups` con `boolean_path`), así que los hijos
+  pueden salirse del box (como Figma); el texto dentro de una booleana se ignora (faltan contornos de glifos); seleccionar en el canvas
   elige la booleana o sus hijos por box.
 - Máscaras: solo de contorno (Figma por defecto usa alfa); una máscara directamente en la página
   no recorta (usar un grupo); el hit-testing no respeta la máscara; la máscara de un grupo/texto
