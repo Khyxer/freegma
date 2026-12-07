@@ -380,13 +380,13 @@ impl Editor {
                     Asset::TextStyle(ts) => {
                         let size = self.field(&format!("style:{sid}:size"), fmt(ts.font_size), window, cx);
                         row = row
-                            .child(div().w(px(16.)).flex_none().text_color(rgb(TEXT_MUTED)).child("Ag"))
+                            .child(self.style_edit_toggle(sid, div().text_color(rgb(TEXT_MUTED)).child("Ag"), cx))
                             .child(div().flex_1().min_w_0().child(name))
                             .child(div().w(px(44.)).flex_none().child(size));
                     }
                     _ => {
                         row = row
-                            .child(svg().flex_none().size(px(14.)).data(ICON_STYLES.as_bytes()).text_color(rgb(TEXT_MUTED)))
+                            .child(self.style_edit_toggle(sid, svg().size(px(14.)).data(ICON_STYLES.as_bytes()).text_color(rgb(TEXT_MUTED)).into_any_element(), cx))
                             .child(div().flex_1().min_w_0().child(name));
                     }
                 }
@@ -396,15 +396,182 @@ impl Editor {
                         this.run(json!({"command": "delete_assets", "ids": [sid.to_string()]}), cx);
                     }));
                 s = s.child(row.child(remove));
+                if self.editing_style == Some(sid) {
+                    s = s.child(self.style_details(sid, a, window, cx));
+                }
             }
             out.push(s);
         }
         out
     }
 
+    /// Icon of a style row: click to expand or collapse its editor.
+    fn style_edit_toggle(&mut self, sid: NodeId, icon: impl IntoElement, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let open = self.editing_style == Some(sid);
+        div()
+            .id(SharedString::from(format!("edit-style-{sid}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded(px(3.))
+            .when(open, |d| d.bg(rgb(BG_SELECTED)))
+            .hover(|s| s.bg(rgb(BG_HOVER)))
+            .child(icon)
+            .tooltip(|_, cx| cx.new(|_| Tooltip("Edit style".into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.editing_style = if this.editing_style == Some(sid) { None } else { Some(sid) };
+                cx.notify();
+            }))
+    }
+
+    /// Every value of a text or effect style, editable.
+    fn style_details(&mut self, sid: NodeId, a: &Asset, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let mut d = div().flex().flex_col().gap(px(6.)).pl(px(26.)).pb(px(4.));
+        let set = move |this: &mut Editor, v: Value, cx: &mut Context<Editor>| {
+            let mut v = v;
+            v["id"] = sid.to_string().into();
+            this.run(json!({"command": "set_styles", "styles": [v]}), cx);
+        };
+        match a {
+            Asset::TextStyle(ts) => {
+                let f = |this: &mut Editor, k: &str, v: String, window: &mut Window, cx: &mut Context<Editor>| this.field(&format!("style:{sid}:t:{k}"), v, window, cx);
+                let family = f(self, "font_family", ts.font_family.clone(), window, cx);
+                let weight = f(self, "font_weight", ts.font_weight.to_string(), window, cx);
+                let lh = f(self, "line_height", ts.line_height.map_or_else(|| "Auto".into(), fmt), window, cx);
+                let ls = f(self, "letter_spacing", fmt(ts.letter_spacing), window, cx);
+                let ps = f(self, "paragraph_spacing", fmt(ts.paragraph_spacing), window, cx);
+                let pi = f(self, "paragraph_indent", fmt(ts.paragraph_indent), window, cx);
+                d = d
+                    .child(labeled_auto("Font", family))
+                    .child(row2(labeled_auto("Weight", weight), labeled_auto("Line", lh)))
+                    .child(row2(labeled_auto("Letter", ls), labeled_auto("¶", ps)))
+                    .child(row2(labeled_auto("⇥", pi), div().flex_1()));
+                let italic = ts.italic;
+                let mut flags = div().flex().gap(px(2.)).child(toggle(format!("st-i-{sid}"), "Italic", italic).on_click(cx.listener(move |this, _, _, cx| set(this, json!({"italic": !italic}), cx))));
+                for (label, value, on) in [
+                    ("U", "UNDERLINE", ts.text_decoration == fg_model::TextDecoration::Underline),
+                    ("S", "STRIKETHROUGH", ts.text_decoration == fg_model::TextDecoration::Strikethrough),
+                ] {
+                    flags = flags.child(toggle(format!("st-d-{value}-{sid}"), label, on).on_click(cx.listener(move |this, _, _, cx| {
+                        set(this, json!({"text_decoration": if on { "NONE" } else { value }}), cx)
+                    })));
+                }
+                d = d.child(flags);
+                let mut case = div().flex().gap(px(2.));
+                for (label, value, c) in [("Aa", "ORIGINAL", fg_model::TextCase::Original), ("AA", "UPPER", fg_model::TextCase::Upper), ("aa", "LOWER", fg_model::TextCase::Lower), ("Ab", "TITLE", fg_model::TextCase::Title)] {
+                    case = case.child(toggle(format!("st-c-{value}-{sid}"), label, ts.text_case == c).on_click(cx.listener(move |this, _, _, cx| set(this, json!({"text_case": value}), cx))));
+                }
+                d = d.child(case);
+            }
+            Asset::EffectStyle(es) => {
+                let effects = serde_json::to_value(&es.effects).unwrap_or_default();
+                for (i, e) in effects.as_array().cloned().unwrap_or_default().iter().enumerate() {
+                    let ty = e["type"].as_str().unwrap_or_default().to_string();
+                    let label = match ty.as_str() {
+                        "DROP_SHADOW" => "Drop shadow",
+                        "INNER_SHADOW" => "Inner shadow",
+                        "LAYER_BLUR" => "Layer blur",
+                        "BACKGROUND_BLUR" => "Background blur",
+                        _ => "Effect",
+                    };
+                    let remove = icon_button(format!("st-e-rm-{sid}-{i}"), "−").on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_style_effects(sid, |list| {
+                            if i < list.len() {
+                                list.remove(i);
+                            }
+                        }, cx)
+                    }));
+                    d = d.child(div().flex().items_center().justify_between().child(div().text_color(rgb(TEXT)).child(label)).child(remove));
+                    let mut f = |k: &str, v: String| self.field(&format!("style:{sid}:e:{i}:{k}"), v, window, cx);
+                    let blur = f("radius", fmt(e["radius"].as_f64().unwrap_or(0.0)));
+                    if ty.ends_with("SHADOW") {
+                        let x = f("x", fmt(e["offset"]["x"].as_f64().unwrap_or(0.0)));
+                        let y = f("y", fmt(e["offset"]["y"].as_f64().unwrap_or(0.0)));
+                        let spread = f("spread", fmt(e["spread"].as_f64().unwrap_or(0.0)));
+                        let color = f("color", e["color"].as_str().unwrap_or("#00000040").trim_start_matches('#').to_string());
+                        d = d
+                            .child(row2(labeled("X", x), labeled("Y", y)))
+                            .child(row2(labeled_auto("Blur", blur), labeled_auto("Spread", spread)))
+                            .child(labeled_auto("Color", color));
+                    } else {
+                        d = d.child(row2(labeled_auto("Blur", blur), div().flex_1()));
+                    }
+                }
+                let add = toggle(format!("st-e-add-{sid}"), "+ Drop shadow", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_style_effects(sid, |list| list.push(json!({"type": "DROP_SHADOW"})), cx)
+                }));
+                d = d.child(div().flex().child(add));
+            }
+            _ => {}
+        }
+        d
+    }
+
+    /// Changes an effect style's effect list (as JSON) and saves it.
+    fn edit_style_effects(&mut self, sid: NodeId, f: impl FnOnce(&mut Vec<Value>), cx: &mut Context<Self>) {
+        let Some(Asset::EffectStyle(es)) = self.engine.borrow().document().asset(sid).cloned() else { return };
+        let mut list: Vec<Value> = serde_json::to_value(&es.effects).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        f(&mut list);
+        self.run(json!({"command": "set_styles", "styles": [{"id": sid.to_string(), "effects": list}]}), cx);
+    }
+
+    /// "style:<id>:t:<prop>" and "style:<id>:e:<index>:<prop>" fields.
+    fn apply_style_value(&mut self, sid: &str, parts: &[&str], value: &str, cx: &mut Context<Self>) {
+        let v = value.trim();
+        let num = v.replace(',', ".").parse::<f64>();
+        match parts {
+            ["t", prop] => {
+                let val = match (*prop, num) {
+                    ("font_family", _) if !v.is_empty() => json!(v),
+                    ("font_weight", Ok(w)) if (1.0..=1000.0).contains(&w) => json!(w.round() as u64),
+                    ("line_height", _) if v.is_empty() || v.eq_ignore_ascii_case("auto") => Value::Null,
+                    ("line_height", Ok(n)) if n > 0.0 => json!(n),
+                    ("paragraph_spacing", Ok(n)) if n >= 0.0 => json!(n),
+                    ("letter_spacing" | "paragraph_indent", Ok(n)) => json!(n),
+                    _ => return self.set_status(format!("'{value}' is not a valid {}", prop.replace('_', " "))),
+                };
+                let mut style = json!({"id": sid});
+                style[*prop] = val;
+                self.run(json!({"command": "set_styles", "styles": [style]}), cx);
+            }
+            ["e", i, prop] => {
+                let Ok(i) = i.parse::<usize>() else { return };
+                let Ok(id) = sid.parse::<NodeId>() else { return };
+                let val = match (*prop, num) {
+                    ("color", _) => match format!("#{}", v.trim_start_matches('#')).parse::<fg_model::Color>() {
+                        Ok(c) => json!(c.to_string()),
+                        Err(_) => return self.set_status(format!("'{value}' is not a hex color")),
+                    },
+                    ("radius", Ok(n)) if n >= 0.0 => json!(n),
+                    ("x" | "y" | "spread", Ok(n)) => json!(n),
+                    _ => return self.set_status(format!("'{value}' is not a number")),
+                };
+                self.edit_style_effects(id, |list| {
+                    let Some(e) = list.get_mut(i) else { return };
+                    match *prop {
+                        "x" | "y" => {
+                            if !e["offset"].is_object() {
+                                e["offset"] = json!({"x": 0, "y": 4});
+                            }
+                            e["offset"][*prop] = val;
+                        }
+                        p => e[p] = val,
+                    }
+                }, cx);
+            }
+            _ => {}
+        }
+    }
+
     /// Commits a field of a style, variable, collection or mode.
     pub(crate) fn apply_asset_field(&mut self, key: &str, value: &str, cx: &mut Context<Self>) {
         let parts: Vec<&str> = key.split(':').collect();
+        if parts.first() == Some(&"style") && parts.len() > 4 {
+            let sid = format!("{}:{}", parts[1], parts[2]);
+            return self.apply_style_value(&sid, &parts[3..], value, cx);
+        }
         // Ids contain a colon ("1:5"): rebuild them from two parts.
         let id = |i: usize| format!("{}:{}", parts.get(i).copied().unwrap_or_default(), parts.get(i + 1).copied().unwrap_or_default());
         let cmd = match parts.first().copied() {

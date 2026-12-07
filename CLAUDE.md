@@ -87,6 +87,19 @@ crates/
   (`fg-app/src/layout_ui.rs`, Ctrl+Shift+4), no en el render. Panel: secciones Constraints, Layout
   grid (campos `grid:<i>:<campo>`), wrap/min/max en Auto layout y "Variables" (vincular cualquier
   propiedad numérica/booleana/texto/color en dos pasos).
+- **Reglas y guías** (`fg-app/src/rulers.rs`): `guides` es una propiedad de la página (`Guide{axis X|Y,
+  offset}` como Figma). Shift+R muestra las reglas (`FG_RULERS=1` al arrancar); arrastrar desde una
+  regla crea una guía, arrastrar una guía la mueve, soltarla sobre la regla o fuera la borra (todo es
+  `update_nodes` sobre la página, deshacible). El snapping las usa como rects con NaN en el eje
+  cruzado (NaN nunca gana en `snap::best`).
+- **Páginas y navegación:** `duplicate_nodes` acepta una página (copia "<nombre> copy" justo después,
+  pasa a ser la actual; las instancias siguen apuntando a los componentes originales). Reordenar
+  páginas = `move_nodes` con `parent: "0:0"`. Lógica pura de navegación en `fg-app/src/nav.rs` (rango
+  con Shift en filas visibles, Tab/Shift+Tab entre hermanos, Enter hijos, Shift+Enter o `\` padre,
+  Ctrl+A = hermanos de la selección). El panel hace scroll a la selección y autoscroll al arrastrar.
+- **Comando `save`:** en vivo lo atiende la app (`recent.rs::save_for_agent`; con `path` = "Guardar
+  como"); headless escribe el archivo. No vale dentro de `batch`. Archivos recientes en
+  `~/.local/share/freegma/recent.json`; botón "File" arriba del panel izquierdo (`context_menu::file_menu`).
 - **Web futura:** el motor compila a wasm32, y GPUI trae backend web (`cargo check` pasa;
   todavía no se ha ejecutado en un navegador).
 
@@ -252,7 +265,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~76 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~80 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -261,14 +274,14 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Componentes y variantes (10) | ~85 % |
 | Formas, vectores, pluma, booleanas, máscaras (10) | ~80 % |
 | Rellenos, gradientes, efectos, imágenes (10) | ~80 % |
-| Panel de capas y páginas (8) | ~80 % (falta duplicar/reordenar páginas, Shift+rango, teclado) |
+| Panel de capas y páginas (8) | ~92 % (falta prueba a mano; sin ←/→ para plegar) |
 | Auto layout (8) | ~90 % (falta prueba a mano; wrap vertical no existe en Figma tampoco) |
 | Alinear, radios por esquina, constraints (8) | ~85 % (falta prueba a mano; constraints sin indicador en el canvas) |
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
 | Texto (10) | ~78 % (faltan listas, line_height por rango) |
-| Estilos y variables (10) | ~82 % (falta editar valores de estilos de texto/efecto en la UI, prueba a mano) |
-| Grids, reglas y guías (4) | ~40 % (layout grids hechos; faltan reglas y guías) |
+| Estilos y variables (10) | ~90 % (falta prueba a mano; estilos de pintura sin variables, sin scopes) |
+| Grids, reglas y guías (4) | ~90 % (falta prueba a mano; guías solo de página, no de frame) |
 
 **Próxima sesión: empezar aquí.**
 1. Pedir al usuario la prueba a mano de lo que sigue sin probar en pantalla:
@@ -282,21 +295,24 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
    - estilos y variables (todo sin ver en pantalla): botón de estilos en Fill/Stroke/Effects/Text,
      crear estilo desde la capa, desvincular, listas sin selección, tabla de variables (Local
      variables → Open variables), modos de página y de frame; párrafo (¶, ⇥) y estilo pendiente;
-     sección "Variables" (icono hexágono → propiedad → variable).
+     sección "Variables" (icono hexágono → propiedad → variable); sin selección, clic en el icono "Ag"
+     o de efecto de un estilo lo despliega para editar todos sus valores.
    - layout: constraints al redimensionar un frame, wrap/row gap/min-max en Auto layout, sección
-     Layout grid y su dibujo (Ctrl+Shift+4 los oculta).
+     Layout grid y su dibujo (Ctrl+Shift+4 los oculta); reglas (Shift+R) y guías (crear, mover, borrar).
+   - páginas y capas: duplicar página (menú), arrastrar páginas, Shift/Ctrl+clic en capas, Alt+clic en
+     la flecha, scroll a la selección, autoscroll, Tab/Shift+Tab/Enter/Shift+Enter/`\`, Ctrl+A; botón
+     File (recientes) y `fg exec --live '{"command":"save"}'`.
    Corregir lo que falle antes de seguir.
-2. Lo que falta: reglas y guías; editar todos los valores de estilos de texto y efecto desde la UI.
+2. Lo que falta: ver "Deuda conocida" (listas de texto, line_height por rango, export SVG/PDF si no
+   está fusionado, etc.).
    (Las listas de texto quedan pendientes: Parley solo tiene una sangría por layout.)
 
 Hoja de ruta a 100 % (en orden):
-1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendientes menores:
-   duplicar páginas, reordenar páginas arrastrando, selección por rango con Shift y teclado en el
-   panel de capas, autoscroll al arrastrar, multi-ventana/archivos recientes.
+1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendiente: multi-ventana.
 2. ~~Texto: fuentes del sistema, estilos mixtos, decoración/caso~~ (hecho el 2026-12-07, falta prueba
    a mano). paragraph_spacing/indent y estilo pendiente hechos. Pendiente: listas.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
-4. ~~Constraints, layout grids, auto layout wrap y min/max~~ (hecho el 2026-12-07). Faltan reglas.
+4. ~~Constraints, layout grids, reglas y guías, auto layout wrap y min/max~~ (hecho el 2026-12-07).
 5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
 6. Edición de vectores: varios puntos, pluma que continúa paths abiertos.
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
@@ -313,9 +329,8 @@ Deuda conocida:
 - Estilos y variables: los estilos de pintura no pueden contener variables (en Figma sí); el estilo de
   texto es solo por capa (no por rango); no hay `scopes` ni variables con código de exportación; el
   outline de `get_tree` muestra ids de variables, no nombres.
-- Comando `save` para el modo en vivo (los agentes no pueden guardar el archivo de la app).
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
-  en la misma ventana (no hay varias ventanas ni archivos recientes); dos instancias sin archivo
+  en la misma ventana (no hay varias ventanas); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
 - Panel de capas, menú contextual, alinear y radios: sin probar a mano (las capturas se bloquean
   cuando el usuario está usando otra ventana: `capture.sh` ahora se niega en ese caso). El

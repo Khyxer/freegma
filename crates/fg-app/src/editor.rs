@@ -88,6 +88,8 @@ pub struct Editor {
     pub(crate) corners_expanded: bool,
     /// The variables table is open, showing this collection.
     pub(crate) variables_open: bool,
+    /// Text or effect style expanded for editing in the local styles list.
+    pub(crate) editing_style: Option<NodeId>,
     /// Layout grids are drawn (Ctrl+Shift+4).
     pub(crate) show_grids: bool,
     /// Rulers along the canvas edges (Shift+R).
@@ -196,6 +198,7 @@ impl Editor {
             context_menu: None,
             corners_expanded: false,
             variables_open: false,
+            editing_style: None,
             show_grids: true,
             show_rulers: std::env::var("FG_RULERS").is_ok_and(|v| v == "1"),
             binding_field: None,
