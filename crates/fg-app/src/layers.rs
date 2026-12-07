@@ -12,6 +12,25 @@ use fg_model::{Document, NodeId, NodeKind};
 use gpui::{AnyElement, Context, DragMoveEvent, Render, SharedString, Window, div, prelude::*, px, rgb, uniform_list};
 use serde_json::json;
 
+/// Pixels per tick (16 ms) the list scrolls while dragging at its very edge.
+const AUTOSCROLL_SPEED: f32 = 10.;
+/// Distance from the list's top/bottom where dragging starts scrolling it.
+const AUTOSCROLL_EDGE: f32 = 32.;
+
+/// -1 (up), 1 (down) or 0 for a drag at `y` over a list spanning `top..top+height`.
+pub(crate) fn autoscroll_dir(y: f32, top: f32, height: f32, inside: bool) -> i8 {
+    if !inside {
+        return 0;
+    }
+    if y < top + AUTOSCROLL_EDGE {
+        -1
+    } else if y > top + height - AUTOSCROLL_EDGE {
+        1
+    } else {
+        0
+    }
+}
+
 /// Height of a layer row.
 const ROW: f32 = 28.;
 
@@ -20,6 +39,24 @@ const ROW: f32 = 28.;
 pub(crate) struct LayerDrag {
     pub ids: Vec<NodeId>,
     label: SharedString,
+}
+
+/// A page being dragged in the pages list.
+#[derive(Clone)]
+pub(crate) struct PageDrag {
+    id: NodeId,
+    label: SharedString,
+}
+
+/// Index (among the other pages) where `moving` lands when dropped above or
+/// below `target`. None when dropped on itself.
+pub(crate) fn page_drop_index(pages: &[NodeId], moving: NodeId, target: NodeId, below: bool) -> Option<usize> {
+    if moving == target {
+        return None;
+    }
+    let others: Vec<NodeId> = pages.iter().copied().filter(|p| *p != moving).collect();
+    let pos = others.iter().position(|p| *p == target)?;
+    Some(pos + usize::from(below))
 }
 
 /// Where a drop lands relative to the row under the mouse.
@@ -240,18 +277,24 @@ impl Editor {
                             return this.start_rename(id, window, cx);
                         }
                         this.stop_text_edit(window, cx);
-                        let mut e = this.engine.borrow_mut();
-                        let mut sel = e.selection().to_vec();
-                        if ev.modifiers().shift {
+                        let m = ev.modifiers();
+                        let mut sel = this.engine.borrow().selection().to_vec();
+                        if m.shift {
+                            // Every visible row between the last clicked one and this.
+                            let anchor = this.layer_anchor.or(sel.first().copied()).unwrap_or(id);
+                            sel = crate::nav::range_between(&this.layer_rows, anchor, id);
+                        } else if m.control || m.platform {
+                            this.layer_anchor = Some(id);
                             if let Some(i) = sel.iter().position(|s| *s == id) {
                                 sel.remove(i);
                             } else {
                                 sel.push(id);
                             }
                         } else {
+                            this.layer_anchor = Some(id);
                             sel = vec![id];
                         }
-                        e.select(sel);
+                        this.engine.borrow_mut().select(sel);
                         cx.notify();
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -289,10 +332,23 @@ impl Editor {
                             .w(px(12.))
                             .text_color(rgb(TEXT_MUTED))
                             .when(has_children, |d| {
-                                d.child(if collapsed { "▸" } else { "▾" }).on_click(cx.listener(move |this, _, _, cx| {
+                                d.child(if collapsed { "▸" } else { "▾" }).on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                     cx.stop_propagation();
-                                    if !this.collapsed.remove(&id) {
-                                        this.collapsed.insert(id);
+                                    let collapse = !this.collapsed.contains(&id);
+                                    // Alt applies it to everything nested inside too.
+                                    let targets: Vec<NodeId> = if ev.modifiers().alt {
+                                        let e = this.engine.borrow();
+                                        let doc = e.document();
+                                        doc.descendants(id).into_iter().filter(|d| doc.get(*d).is_some_and(|n| !n.children.is_empty())).collect()
+                                    } else {
+                                        vec![id]
+                                    };
+                                    for t in targets {
+                                        if collapse {
+                                            this.collapsed.insert(t);
+                                        } else {
+                                            this.collapsed.remove(&t);
+                                        }
                                     }
                                     this.collapse_gen += 1;
                                     cx.notify();
@@ -338,6 +394,8 @@ impl Editor {
     }
 
     fn page_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dragging = cx.has_active_drag();
+        let order: Vec<NodeId> = self.engine.borrow().document().pages().to_vec();
         let pages: Vec<(NodeId, String, bool)> = {
             let engine = self.engine.borrow();
             let doc = engine.document();
@@ -347,8 +405,12 @@ impl Editor {
             .into_iter()
             .map(|(id, name, current)| {
                 let name_cell = self.name_cell(id, &name, window, cx);
+                let drop = if dragging { self.layer_drop.filter(|(t, _)| *t == id).map(|d| d.1) } else { None };
+                let order = order.clone();
+                let drag = PageDrag { id, label: name.clone().into() };
                 div()
                     .id(SharedString::from(format!("page-{id}")))
+                    .relative()
                     .flex()
                     .items_center()
                     .h(px(26.))
@@ -358,6 +420,37 @@ impl Editor {
                     .hover(|s| s.bg(rgb(BG_HOVER)))
                     .drag_over::<LayerDrag>(|s, _, _, _| s.bg(rgb(BG_SELECTED)))
                     .on_drop(cx.listener(move |this, d: &LayerDrag, _, cx| this.drop_on_page(&d.ids, id, cx)))
+                    .on_drag(drag, |d, _, _, cx| cx.new(|_| DragPreview { label: d.label.clone() }))
+                    .on_drag_move::<PageDrag>(cx.listener(move |this, ev: &DragMoveEvent<PageDrag>, _, cx| {
+                        if !ev.bounds.contains(&ev.event.position) {
+                            return;
+                        }
+                        let rel = f32::from(ev.event.position.y - ev.bounds.origin.y) / f32::from(ev.bounds.size.height);
+                        let zone = if rel < 0.5 { DropZone::Above } else { DropZone::Below };
+                        if this.layer_drop != Some((id, zone)) {
+                            this.layer_drop = Some((id, zone));
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &PageDrag, _, cx| {
+                        let below = this.layer_drop.filter(|(t, _)| *t == id).is_some_and(|z| z.1 == DropZone::Below);
+                        this.layer_drop = None;
+                        if let Some(index) = page_drop_index(&order, d.id, id, below) {
+                            this.run(json!({"command": "move_nodes", "ids": [d.id.to_string()], "parent": NodeId::ROOT.to_string(), "index": index}), cx);
+                        }
+                    }))
+                    .when_some(drop, |row, zone| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left(px(8.))
+                                .right(px(8.))
+                                .h(px(2.))
+                                .bg(rgb(ACCENT))
+                                .when(zone == DropZone::Above, |d| d.top_0())
+                                .when(zone != DropZone::Above, |d| d.bottom_0()),
+                        )
+                    })
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         this.open_context_menu(ev.position, crate::context_menu::page_menu(id), cx);
                     }))
@@ -379,8 +472,75 @@ impl Editor {
             .collect()
     }
 
+    /// Starts or stops scrolling the layer list while a drag is held near its edge.
+    fn set_autoscroll(&mut self, dir: i8, cx: &mut Context<Self>) {
+        let was = self.autoscroll;
+        self.autoscroll = dir;
+        if dir == 0 || was != 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let keep = this
+                    .update(cx, |e, cx| {
+                        if e.autoscroll == 0 || !cx.has_active_drag() {
+                            e.autoscroll = 0;
+                            return false;
+                        }
+                        let handle = e.layer_scroll.0.borrow().base_handle.clone();
+                        let mut off = handle.offset();
+                        let max = f32::from(handle.max_offset().y);
+                        let y = (f32::from(off.y) - e.autoscroll as f32 * AUTOSCROLL_SPEED).clamp(-max.max(0.), 0.);
+                        off.y = px(y);
+                        handle.set_offset(off);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Brings the first selected layer into view when the selection changed
+    /// somewhere else (the canvas, a shortcut, an agent).
+    fn scroll_selection_into_view(&mut self) {
+        let sel = self.engine.borrow().selection().to_vec();
+        if sel == self.scrolled_to {
+            return;
+        }
+        if let Some(i) = self.layer_rows.iter().position(|r| sel.contains(&r.1)) {
+            self.layer_scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
+        }
+        self.scrolled_to = sel;
+    }
+
+    /// File menu button (top of the panel): new, open, recent, save, export.
+    fn file_menu_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("file-menu")
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .text_size(px(11.))
+            .text_color(rgb(TEXT_MUTED))
+            .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(TEXT)))
+            .child("File")
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                let at = ev.position();
+                let entries = crate::context_menu::file_menu(this.recent.len());
+                this.open_context_menu(at, entries, cx);
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn layers_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.refresh_layer_rows();
+        self.scroll_selection_into_view();
         let count = self.layer_rows.len();
         let body: AnyElement = if self.assets_tab_open {
             self.assets_tab(window, cx)
@@ -403,10 +563,20 @@ impl Editor {
                 .child(div().flex().flex_col().pb(px(8.)).border_b_1().border_color(rgb(BORDER)).children(page_rows))
                 .child(section_title("Layers"))
                 .child(
-                    uniform_list("layers", count, cx.processor(|this, range, window, cx| this.render_layer_rows(range, window, cx)))
-                        .w_full()
+                    div()
                         .flex_1()
-                        .min_h_0(),
+                        .min_h_0()
+                        .w_full()
+                        .on_drag_move::<LayerDrag>(cx.listener(|this, ev: &DragMoveEvent<LayerDrag>, _, cx| {
+                            let dir = autoscroll_dir(f32::from(ev.event.position.y), f32::from(ev.bounds.origin.y), f32::from(ev.bounds.size.height), ev.bounds.contains(&ev.event.position));
+                            this.set_autoscroll(dir, cx);
+                        }))
+                        .on_drop(cx.listener(|this, _: &LayerDrag, _, _| this.autoscroll = 0))
+                        .child(
+                            uniform_list("layers", count, cx.processor(|this, range, window, cx| this.render_layer_rows(range, window, cx)))
+                                .track_scroll(&self.layer_scroll)
+                                .size_full(),
+                        ),
                 )
                 .into_any_element()
         };
@@ -419,14 +589,19 @@ impl Editor {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pl(px(16.))
+                    .pr(px(8.))
                     .py(px(14.))
                     .border_b_1()
                     .border_color(rgb(BORDER))
                     .text_color(rgb(TEXT))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_size(px(13.))
-                    .child(self.title()),
+                    .child(self.title())
+                    .child(self.file_menu_button(cx)),
             )
             .child({
                 let tab = |id: &'static str, label: &'static str, active: bool| {
@@ -480,6 +655,42 @@ mod tests {
         )
         .unwrap();
         e
+    }
+
+    #[test]
+    fn page_reorder_and_autoscroll() {
+        let p: Vec<NodeId> = (1..=4).map(|n| NodeId::new(1, n)).collect();
+        // Move page 1 below page 3 → index 2 among the others (2,3,4).
+        assert_eq!(page_drop_index(&p, p[0], p[2], true), Some(2));
+        assert_eq!(page_drop_index(&p, p[3], p[0], false), Some(0));
+        assert_eq!(page_drop_index(&p, p[1], p[1], true), None);
+        assert_eq!(autoscroll_dir(5., 0., 400., true), -1);
+        assert_eq!(autoscroll_dir(395., 0., 400., true), 1);
+        assert_eq!(autoscroll_dir(200., 0., 400., true), 0);
+        assert_eq!(autoscroll_dir(5., 0., 400., false), 0);
+    }
+
+    #[test]
+    fn pages_duplicate_and_reorder_through_the_engine() {
+        let mut e = engine();
+        for n in ["P2", "P3"] {
+            e.execute(serde_json::from_value(json!({"command": "create_page", "name": n})).unwrap(), "t").unwrap();
+        }
+        let pages = e.document().pages().to_vec();
+        // Drag the third page to the top.
+        let idx = page_drop_index(&pages, pages[2], pages[0], false).unwrap();
+        e.execute(serde_json::from_value(json!({"command": "move_nodes", "ids": [pages[2].to_string()], "parent": NodeId::ROOT.to_string(), "index": idx})).unwrap(), "t").unwrap();
+        assert_eq!(e.document().pages(), &[pages[2], pages[0], pages[1]]);
+        // Duplicate the first page (it has layers): copy right after it, shown, ids fresh.
+        let r = e.execute(serde_json::from_value(json!({"command": "duplicate_nodes", "ids": [pages[0].to_string()]})).unwrap(), "t").unwrap();
+        let copy: NodeId = r.json().unwrap()["duplicated"][0]["id"].as_str().unwrap().parse().unwrap();
+        let doc = e.document();
+        assert_eq!(doc.pages().len(), 4);
+        assert_eq!(doc.pages()[2], copy, "right after the original");
+        assert_eq!(doc.get(copy).unwrap().props.name, "Page 1 copy");
+        assert_eq!(e.current_page(), copy);
+        assert_eq!(doc.get(copy).unwrap().children.len(), 3, "its layers came along");
+        assert!(doc.get(copy).unwrap().children.iter().all(|c| !doc.get(pages[0]).unwrap().children.contains(c)));
     }
 
     #[test]

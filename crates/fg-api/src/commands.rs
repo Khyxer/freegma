@@ -166,7 +166,7 @@ pub struct DistributeNodesParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DuplicateNodesParams {
-    /// Nodes to duplicate (with their children). Copies go right above each original.
+    /// Nodes to duplicate (with their children). Copies go right above each original; a page is copied (as "<name> copy") after itself and shown.
     pub ids: Vec<NodeRef>,
     /// Horizontal offset of the copies, in pixels. Defaults to 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +341,14 @@ pub struct BatchParams {
     /// defined by earlier commands are visible to later ones.
     #[schemars(schema_with = "batch_commands_schema")]
     pub commands: Vec<Command>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveParams {
+    /// Where to write the .fgm file. Defaults to the file the document was opened from or last saved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -583,6 +591,7 @@ pub enum Command {
     Undo(Empty),
     Redo(Empty),
     Render(RenderParams),
+    Save(SaveParams),
 }
 
 impl Command {
@@ -669,6 +678,7 @@ impl Command {
             Command::Undo(_) => "undo",
             Command::Redo(_) => "redo",
             Command::Render(_) => "render",
+            Command::Save(_) => "save",
         }
     }
 }

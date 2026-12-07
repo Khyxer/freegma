@@ -56,6 +56,9 @@ pub(crate) enum Action {
     PlaceImage,
     RenamePage(NodeId),
     DeletePage(NodeId),
+    DuplicatePage(NodeId),
+    /// Index into the recent files list.
+    OpenRecent(usize),
 }
 
 /// A key binding: modifiers plus the key name GPUI reports.
@@ -170,6 +173,8 @@ impl Action {
             Action::PlaceImage => "Place image…",
             Action::RenamePage(_) => "Rename page",
             Action::DeletePage(_) => "Delete page",
+            Action::DuplicatePage(_) => "Duplicate page",
+            Action::OpenRecent(_) => "Open recent",
         }
     }
 
@@ -222,7 +227,7 @@ impl Action {
             Action::SaveAs => k(true, true, false, "s"),
             Action::Export => k(true, true, false, "e"),
             Action::PlaceImage => k(true, true, false, "k"),
-            Action::RenamePage(_) | Action::DeletePage(_) => None,
+            Action::RenamePage(_) | Action::DeletePage(_) | Action::DuplicatePage(_) | Action::OpenRecent(_) => None,
         }
     }
 
@@ -287,6 +292,7 @@ impl Editor {
             }
             Action::DistributeH | Action::DistributeV => sel.len() >= 3,
             Action::DeletePage(_) => doc.pages().len() > 1,
+            Action::OpenRecent(i) => i < self.recent.len(),
             _ => true,
         }
     }
@@ -298,6 +304,7 @@ impl Editor {
         match a {
             Action::ToggleVisible => if first.is_some_and(|n| !n.props.visible) { "Show" } else { "Hide" }.into(),
             Action::ToggleLocked => if first.is_some_and(|n| n.props.locked) { "Unlock" } else { "Lock" }.into(),
+            Action::OpenRecent(i) => self.recent.get(i).and_then(|p| p.file_name()).map_or("Open recent".into(), |n| n.to_string_lossy().to_string()),
             other => other.label().into(),
         }
     }
@@ -336,8 +343,7 @@ impl Editor {
             }
             Action::SelectAll => {
                 let mut e = self.engine.borrow_mut();
-                let page = e.current_page();
-                let all = e.document().node(page).map(|p| p.children.clone()).unwrap_or_default();
+                let all = crate::nav::select_all_scope(e.document(), e.current_page(), e.selection());
                 e.select(all);
             }
             Action::Group => {
@@ -412,6 +418,16 @@ impl Editor {
             Action::Export => self.export_selection(cx),
             Action::PlaceImage => self.place_image_dialog(cx),
             Action::RenamePage(id) => self.start_rename(id, window, cx),
+            Action::DuplicatePage(id) => {
+                if self.run(json!({"command": "duplicate_nodes", "ids": [id.to_string()]}), cx).is_some() {
+                    self.needs_fit = true;
+                }
+            }
+            Action::OpenRecent(i) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.confirm_discard(window, cx, Box::new(move |e, cx| e.open_path(path, cx)));
+                }
+            }
             Action::DeletePage(id) => {
                 if self.run(json!({"command": "delete_nodes", "ids": [id.to_string()]}), cx).is_some() {
                     self.needs_fit = true;

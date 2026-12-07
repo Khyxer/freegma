@@ -63,7 +63,15 @@ pub(crate) fn canvas_menu() -> Vec<MenuEntry> {
 }
 
 pub(crate) fn page_menu(page: NodeId) -> Vec<MenuEntry> {
-    vec![A(Action::RenamePage(page)), A(Action::DeletePage(page))]
+    vec![A(Action::RenamePage(page)), A(Action::DuplicatePage(page)), Sep, A(Action::DeletePage(page))]
+}
+
+/// The File menu: new/open, recent files, save and export.
+pub(crate) fn file_menu(recent: usize) -> Vec<MenuEntry> {
+    let mut v = vec![A(Action::New), A(Action::Open), Sep];
+    v.extend((0..recent).map(|i| A(Action::OpenRecent(i))));
+    v.extend([Sep, A(Action::Save), A(Action::SaveAs), Sep, A(Action::PlaceImage), A(Action::Export)]);
+    v
 }
 
 /// Drops unavailable actions, and separators that would end up doubled or at the ends.
@@ -87,6 +95,14 @@ impl Editor {
         let entries = tidy(entries, |a| self.action_available(a));
         self.context_menu = (!entries.is_empty()).then_some(ContextMenu { at, entries });
         cx.notify();
+    }
+
+    /// Right column of a menu row: the shortcut, or the folder of a recent file.
+    fn action_hint(&self, a: Action) -> String {
+        match a {
+            Action::OpenRecent(i) => self.recent.get(i).and_then(|p| p.parent()).and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            a => a.shortcut_label().unwrap_or_default(),
+        }
     }
 
     pub(crate) fn render_context_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -123,7 +139,7 @@ impl Editor {
                         .text_color(rgb(TEXT))
                         .hover(|s| s.bg(rgb(ACCENT)))
                         .child(self.action_label(action))
-                        .child(div().text_color(rgb(TEXT_MUTED)).child(action.shortcut_label().unwrap_or_default()))
+                                                .child(div().text_color(rgb(TEXT_MUTED)).child(self.action_hint(action)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.context_menu = None;
                             this.perform(action, window, cx);

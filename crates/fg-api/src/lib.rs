@@ -13,7 +13,7 @@ pub mod tree;
 pub mod variants;
 
 pub use commands::Command;
-pub use engine::{Activity, Engine, instance_property_values, page_background};
+pub use engine::{Activity, Engine, save_document, instance_property_values, page_background};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {

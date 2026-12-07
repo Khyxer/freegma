@@ -151,10 +151,14 @@ impl Editor {
     pub(crate) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Document::from_bytes(&b, 1).map_err(|e| e.to_string())) {
             Ok(doc) => {
+                self.remember_file(&path);
                 self.load_document(doc, Some(path), cx);
                 self.recover_if_pending(cx);
             }
-            Err(e) => self.set_status(format!("Couldn't open {}: {e}", path.display())),
+            Err(e) => {
+                self.forget_file(&path);
+                self.set_status(format!("Couldn't open {}: {e}", path.display()))
+            }
         }
     }
 
@@ -224,7 +228,7 @@ impl Editor {
     }
 
     /// Writes the document to `path`; true on success.
-    fn write_to(&mut self, path: &Path) -> bool {
+    pub(crate) fn write_to(&mut self, path: &Path) -> bool {
         let bytes = self.engine.borrow().document().to_bytes();
         // Write next to the file, then rename: a crash mid-write never leaves a broken file.
         let tmp = path.with_extension("fgm.saving");
@@ -235,6 +239,7 @@ impl Editor {
                 self.drop_recovery();
                 self.path = old;
                 self.saved_version = self.engine.borrow().document().version();
+                self.remember_file(path);
                 self.set_status(format!("Saved {}", path.display()));
                 true
             }
