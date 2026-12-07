@@ -451,6 +451,14 @@ impl Editor {
                         .child(labeled("", name))
                         .child(div().flex().justify_between().child(div().text_color(rgb(TEXT_MUTED)).child("Background")).child(div().text_color(rgb(TEXT)).child(page_info.1))),
                 );
+                let page = {
+                    let e = self.engine.borrow();
+                    e.document().get(e.current_page()).cloned()
+                };
+                if let Some(page) = page {
+                    panel = panel.children(self.modes_section(&page, cx));
+                }
+                panel = panel.children(self.local_assets_sections(window, cx));
             }
             [n] => {
                 let p = &n.props;
@@ -507,6 +515,9 @@ impl Editor {
                 panel = panel.child(self.component_section(n, cx));
                 panel = panel.child(self.component_properties_section(n, window, cx));
                 panel = panel.child(self.auto_layout_section(n, window, cx));
+                if Self::can_set_modes(n) {
+                    panel = panel.children(self.modes_section(n, cx));
+                }
                 if n.kind == NodeKind::BooleanOperation {
                     let mut ops = div().flex().gap(px(2.)).flex_1();
                     for op in ["UNION", "SUBTRACT", "INTERSECT", "EXCLUDE"] {
@@ -574,14 +585,19 @@ impl Editor {
                             this.apply_text_style(json!({"text_case": value}), cx);
                         })));
                     }
-                    panel = panel.child(
-                        section()
-                            .child(header("Text"))
+                    let picker = self.style_picker(crate::styles_ui::Slot::Text, n, cx);
+                    let mut text = section().child(header("Text").child(picker));
+                    // A text style stands for the font properties (like Figma).
+                    text = match self.applied_style_row(crate::styles_ui::Slot::Text, n, window, cx) {
+                        Some(row) => text.child(row),
+                        None => text
                             .child(family)
                             .child(row2(style, labeled("Aa", size)))
                             .child(row2(labeled("↕", lh), labeled("↔", ls)))
-                            .child(row2(labeled("¶", ps), labeled("⇥", pi)))
-                            .child(aligns)
+                            .child(row2(labeled("¶", ps), labeled("⇥", pi))),
+                    };
+                    panel = panel.child(
+                        text.child(aligns)
                             .child(sizing)
                             .child(deco)
                             .child(case),

@@ -84,6 +84,9 @@ pub struct Editor {
     pub(crate) vector_edit: Option<VectorEdit>,
     /// Properties panel: per-corner radius fields shown.
     pub(crate) corners_expanded: bool,
+    /// The variables table is open, showing this collection.
+    pub(crate) variables_open: bool,
+    pub(crate) variables_collection: Option<NodeId>,
     /// Open right-click menu.
     pub(crate) context_menu: Option<crate::context_menu::ContextMenu>,
     /// Layer or page being renamed in the left panel.
@@ -175,6 +178,8 @@ impl Editor {
             renaming: None,
             context_menu: None,
             corners_expanded: false,
+            variables_open: false,
+            variables_collection: None,
             layer_drop: None,
             recovery_version: None,
             export_scale: 1.0,
@@ -1757,6 +1762,9 @@ impl Editor {
         if key.starts_with("paint:") || key.starts_with("effect:") {
             return self.apply_style_field(key, value, cx);
         }
+        if ["style:", "var:", "coll:", "mode:"].iter().any(|p| key.starts_with(p)) {
+            return self.apply_asset_field(key, value, cx);
+        }
         let nodes: Vec<(NodeId, NodeKind, fg_model::Props)> = {
             let e = self.engine.borrow();
             e.selection().iter().filter_map(|id| e.document().get(*id)).map(|n| (n.id, n.kind, n.props.clone())).collect()
@@ -1921,6 +1929,7 @@ impl Render for Editor {
         let props = self.properties_panel(window, cx);
         let toolbar = self.toolbar(cx);
         let presence = self.presence_bar(cx);
+        let variables = self.variables_modal(window, cx);
         let menu = self.render_context_menu(cx);
         if self.agents.values().any(|(_, w)| w.is_some_and(|w| w.elapsed() < AGENT_ACTIVE)) {
             self.wake_after(Duration::from_millis(500), cx); // so "working" turns off on time
@@ -1973,6 +1982,7 @@ impl Render for Editor {
                     .children(text_keys)
                     .child(toolbar)
                     .children(presence)
+                    .children(variables)
                     .when_some(status, |d, msg| {
                         d.child(
                             div()

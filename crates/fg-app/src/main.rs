@@ -26,6 +26,7 @@ mod panels;
 mod pen;
 mod snap;
 mod style_panel;
+mod styles_ui;
 mod text_edit;
 mod text_field;
 mod text_util;

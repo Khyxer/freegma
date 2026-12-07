@@ -4,6 +4,7 @@
 //! all go through [`Engine::execute`], so agents can do everything a user can.
 
 mod assets;
+pub use assets::variable_value;
 pub mod commands;
 mod engine;
 #[cfg(unix)]

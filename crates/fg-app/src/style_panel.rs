@@ -2,6 +2,7 @@
 //! a small dropdown menu used by them.
 
 use crate::editor::{Editor, fmt};
+use crate::styles_ui::Slot;
 use crate::theme::*;
 use crate::widgets::*;
 use crate::tools::{ICON_EYE, ICON_EYE_OFF, ICON_ROTATE};
@@ -36,7 +37,7 @@ const EFFECT_TYPES: [(&str, &str); 4] = [
 ];
 
 /// A color chip; gradients show their first and last stops.
-fn swatch(paint: &Paint, size: f32) -> gpui::Div {
+pub(crate) fn swatch(paint: &Paint, size: f32) -> gpui::Div {
     let chip = div().size(px(size)).flex_none().rounded(px(2.)).border_1().border_color(rgb(BORDER));
     match paint.gradient() {
         Some(g) if g.gradient_stops.len() >= 2 => {
@@ -334,8 +335,20 @@ impl Editor {
         let add = icon_button(format!("add-{key}"), "+").on_click(cx.listener(move |this, _, _, cx| {
             this.edit_paints(id, key, |p| p.push(Paint::solid(default.parse().expect("valid"))), cx);
         }));
-        let mut s = section().child(header(title).child(add));
-        for (i, paint) in paints.iter().enumerate().rev() {
+        let slot = if key == "fills" { Slot::Fill } else { Slot::Stroke };
+        let picker = self.style_picker(slot, node, cx);
+        let styled = self.applied_style_row(slot, node, window, cx);
+        let buttons = div().flex().items_center().gap(px(2.)).child(picker).when(styled.is_none(), |d| d.child(add));
+        let mut s = section().child(header(title).child(buttons));
+        // With a style applied, the style row stands for the paints (like Figma).
+        let shown = match styled {
+            Some(row) => {
+                s = s.child(row);
+                Vec::new()
+            }
+            None => paints.clone(),
+        };
+        for (i, paint) in shown.iter().enumerate().rev() {
             let visible = paint.is_visible();
             let type_index = PAINT_TYPES.iter().position(|(t, _)| *t == paint.type_name());
             let options = PAINT_TYPES.iter().map(|(_, l)| SharedString::from(*l)).collect();
@@ -365,7 +378,10 @@ impl Editor {
                 }, cx);
             }));
             let middle: gpui::AnyElement = match paint {
-                Paint::Solid { color, .. } => self.field(&format!("paint:{key}:{i}:hex"), hex6(*color), window, cx).into_any_element(),
+                Paint::Solid { color, .. } => match self.bound_paint_pill(node, key, i, cx) {
+                    Some(pill) => pill.into_any_element(),
+                    None => self.field(&format!("paint:{key}:{i}:hex"), hex6(*color), window, cx).into_any_element(),
+                },
                 Paint::Image(img) => {
                     let current = img.scale_mode;
                     let trigger = div()
@@ -517,7 +533,17 @@ impl Editor {
         let add = icon_button("add-effect", "+").on_click(cx.listener(move |this, _, _, cx| {
             this.edit_effects(id, |v| v.push(Effect::default_of("DROP_SHADOW").expect("known type")), cx);
         }));
-        let mut s = section().child(header("Effects").child(add));
+        let picker = self.style_picker(Slot::Effect, node, cx);
+        let styled = self.applied_style_row(Slot::Effect, node, window, cx);
+        let buttons = div().flex().items_center().gap(px(2.)).child(picker).when(styled.is_none(), |d| d.child(add));
+        let mut s = section().child(header("Effects").child(buttons));
+        let effects = match styled {
+            Some(row) => {
+                s = s.child(row);
+                Vec::new()
+            }
+            None => effects,
+        };
         for (i, effect) in effects.iter().enumerate().rev() {
             let visible = effect.is_visible();
             let type_index = EFFECT_TYPES.iter().position(|(t, _)| *t == effect.type_name());

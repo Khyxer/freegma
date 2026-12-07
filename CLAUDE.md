@@ -119,7 +119,14 @@ crates/
   `set_variables`, `set_styles` (con `from_node`), más `list_variables`, `list_styles`,
   `delete_assets` (las capas conservan el valor; los alias a borradas pasan a literal), `bind_variable`.
   Los nombres de colecciones/modos/variables/estilos valen donde se espera un id (salvo en los
-  `*_style_id`, que son ids).
+  `*_style_id`, que son ids). UI en `fg-app/src/styles_ui.rs`: botón de estilos (cuatro puntos) en
+  Fill/Stroke/Effects/Text (aplicar estilo, vincular variable de color, "Create style from this");
+  con estilo aplicado la sección muestra solo la fila del estilo (nombre editable + desvincular);
+  pintura vinculada = pastilla con el nombre de la variable; sin selección: modos de la página,
+  "Local variables" (abre la tabla) y listas de estilos (nombre, hex o tamaño, borrar); frames:
+  sección "Variable modes"; tabla de variables (`variables_modal`, sobre el canvas): colecciones,
+  modos (renombrar, añadir, quitar), valores por modo (`=nombre` crea un alias). Claves de campos
+  `style:`, `var:`, `coll:`, `mode:` → `apply_asset_field`.
 - **Selección en el canvas (como Figma):** los frames/componentes/sets de primer nivel son
   "transparentes": el clic elige el hijo directo; el frame se elige por su etiqueta de nombre, desde
   el panel de capas o si está vacío. Si el frame ya está seleccionado, arrastrar su área vacía lo
@@ -234,7 +241,7 @@ Hecho:
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
-Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~68 %**
+Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer): **~71 %**
 (estimación ponderada por uso diario, actualizada el 2026-12-07; era ~55 % antes del punto 1):
 
 | Área (peso) | Estado |
@@ -249,7 +256,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
 | Texto (10) | ~78 % (faltan listas, line_height por rango) |
-| Estilos y variables (10) | ~40 % (modelo, engine y MCP hechos; falta la UI) |
+| Estilos y variables (10) | ~75 % (falta vincular números desde el panel, editar valores de estilos de texto/efecto en la UI, prueba a mano) |
 | Grids, reglas y guías (4) | 0 % |
 
 **Próxima sesión: empezar aquí.**
@@ -261,10 +268,13 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
    - texto: selector de fuentes (buscar, Enter elige la primera), desplegable de estilo, seleccionar
      parte del texto en el canvas y cambiar fuente/tamaño/color/decoración/caso desde el panel,
      Ctrl+B/I/U, y que al escribir los rangos se muevan bien.
+   - estilos y variables (todo sin ver en pantalla): botón de estilos en Fill/Stroke/Effects/Text,
+     crear estilo desde la capa, desvincular, listas sin selección, tabla de variables (Local
+     variables → Open variables), modos de página y de frame; párrafo (¶, ⇥) y estilo pendiente.
    Corregir lo que falle antes de seguir.
-2. Estilos y variables, UI: estilos locales en el panel derecho sin selección, selector de estilo en
-   Fill/Stroke/Effects/Text (aplicar, desvincular, crear desde la selección), indicador de variable
-   vinculada, tabla de variables con modos, selector de modo en frames. Backend ya hecho y testeado.
+2. Estilos y variables, lo que falta: vincular variables numéricas desde el panel (icono junto a
+   padding/gap/radio/tamaño), editar todos los valores de estilos de texto y efecto desde la UI.
+   Luego el punto 4 de la hoja de ruta (constraints, grids, wrap y min/max de auto layout).
    (Las listas de texto quedan pendientes: Parley solo tiene una sangría por layout.)
 
 Hoja de ruta a 100 % (en orden):
