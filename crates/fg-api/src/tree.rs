@@ -236,6 +236,51 @@ pub fn tree_text(doc: &Document, id: NodeId, depth: Option<u32>) -> String {
     out
 }
 
+/// `id "name"` of an asset (style, variable, collection) for the outline.
+fn asset_label(doc: &Document, id: NodeId) -> String {
+    match doc.asset(id) {
+        Some(a) => format!("{id}({})", a.name()),
+        None => id.to_string(),
+    }
+}
+
+/// Outline form of properties that point at assets or are lists of guides:
+/// ids with names, so agents don't need a lookup.
+fn with_asset_names(doc: &Document, n: &Node, key: &str) -> Option<String> {
+    let p = &n.props;
+    match key {
+        "fill_style_id" => p.fill_style_id.map(|id| asset_label(doc, id)),
+        "stroke_style_id" => p.stroke_style_id.map(|id| asset_label(doc, id)),
+        "effect_style_id" => p.effect_style_id.map(|id| asset_label(doc, id)),
+        "text_style_id" => p.text_style_id.map(|id| asset_label(doc, id)),
+        "bound_variables" => {
+            let s: Vec<String> = p.bound_variables.iter().map(|(f, v)| format!("{f}:{}", asset_label(doc, *v))).collect();
+            Some(format!("{{{}}}", s.join(", ")))
+        }
+        "explicit_variable_modes" => {
+            let s: Vec<String> = p
+                .explicit_variable_modes
+                .iter()
+                .map(|(c, m)| {
+                    let coll = c.parse::<NodeId>().ok().and_then(|c| doc.asset(c));
+                    let mode = match coll {
+                        Some(fg_model::Asset::VariableCollection(vc)) => vc.mode(m).map_or(m.clone(), |md| format!("{m}({})", md.name)),
+                        _ => m.clone(),
+                    };
+                    let cname = coll.map_or(c.clone(), |a| format!("{c}({})", a.name()));
+                    format!("{cname}:{mode}")
+                })
+                .collect();
+            Some(format!("{{{}}}", s.join(", ")))
+        }
+        "guides" => {
+            let s: Vec<String> = p.guides.iter().map(|g| format!("{:?}{}", g.axis, fmt_num(g.offset))).collect();
+            Some(format!("[{}]", s.join(",")))
+        }
+        _ => None,
+    }
+}
+
 fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out: &mut String) {
     let Some(n) = doc.get(id) else { return };
     let p = &n.props;
@@ -292,6 +337,10 @@ fn write_line(doc: &Document, id: NodeId, indent: usize, depth: Option<u32>, out
     for (k, v) in diff.iter().filter(|(k, _)| !["name", "x", "y", "width", "height", "visible"].contains(&k.as_str())) {
         if k == "text_style_ranges" {
             let _ = write!(out, " {k}=[{}]", compact_ranges(v));
+            continue;
+        }
+        if let Some(s) = with_asset_names(doc, n, k) {
+            let _ = write!(out, " {k}={s}");
             continue;
         }
         let _ = write!(out, " {k}={}", compact(v));

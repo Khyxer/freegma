@@ -338,8 +338,7 @@ Deuda conocida:
   instancias guardan `text_style_ranges` del componente aunque se sobrescriba `characters` (el
   render los recorta, pero pueden quedar desalineados).
 - Estilos y variables: los estilos de pintura no pueden contener variables (en Figma sí); el estilo de
-  texto es solo por capa (no por rango); no hay `scopes` ni variables con código de exportación; el
-  outline de `get_tree` muestra ids de variables, no nombres.
+  texto es solo por capa (no por rango); no hay `scopes` ni variables con código de exportación.
 - Archivo: diálogos sin probar a mano (no se pueden automatizar); Ctrl+N/O reemplazan el documento
   en la misma ventana (no hay varias ventanas); dos instancias sin archivo
   comparten `untitled.fgm` de recuperación; los ajustes de export no se guardan en el documento.
