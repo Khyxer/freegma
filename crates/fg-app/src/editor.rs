@@ -1792,9 +1792,13 @@ impl Editor {
                     }
                     return;
                 }
-                "x" | "y" | "rotation" | "stroke_weight" | "item_spacing" => match num() {
+                "x" | "y" | "rotation" | "stroke_weight" | "item_spacing" | "paragraph_indent" => match num() {
                     Some(v) => u[prop] = v.into(),
                     None => return self.set_status(format!("'{value}' is not a number")),
+                },
+                "paragraph_spacing" => match num() {
+                    Some(v) if v >= 0.0 => u[prop] = v.into(),
+                    _ => return self.set_status(format!("'{value}' is not a valid spacing")),
                 },
                 "corner_radius" | "top_left_radius" | "top_right_radius" | "bottom_right_radius" | "bottom_left_radius" => match num() {
                     Some(v) if v >= 0.0 => u[prop] = v.into(),

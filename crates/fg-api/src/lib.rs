@@ -54,7 +54,7 @@ Model
 - Images: create_image places a PNG/JPEG/WebP/GIF (absolute "path" or base64 "data") as a rectangle with an IMAGE fill. For an image fill on an existing layer, add_image returns an image_hash: {"type":"IMAGE","image_hash":"…","scale_mode":"FILL"} (FILL, FIT, CROP, TILE).
 - Shapes: boolean_operation combines sibling shapes (UNION, SUBTRACT, INTERSECT, EXCLUDE) into one painted shape; flatten_nodes turns it (or any shape/group) into a VECTOR. "is_mask": true on a layer clips the layers above it in the same group/frame to its shape (the mask itself isn't drawn).
 - "effects": DROP_SHADOW / INNER_SHADOW ({"color":"#00000040","offset":{"x":0,"y":4},"radius":8,"spread":0}), LAYER_BLUR ({"radius":4}). "blend_mode" uses Figma's names (MULTIPLY, SCREEN, OVERLAY…).
-- Text: font_family, font_size, font_weight, italic, line_height, letter_spacing, text_decoration (UNDERLINE, STRIKETHROUGH), text_case (UPPER, LOWER, TITLE), text_align, text_auto_resize. list_fonts shows the installed families and their weights.
+- Text: font_family, font_size, font_weight, italic, line_height, letter_spacing, paragraph_spacing, paragraph_indent, text_decoration (UNDERLINE, STRIKETHROUGH), text_case (UPPER, LOWER, TITLE), text_align, text_auto_resize. list_fonts shows the installed families and their weights.
 - Mixed styles in one text: set_text_style with start/end (character indices), e.g. bold the first word: {"ids":["1:5"],"start":0,"end":5,"style":{"font_weight":700}}.
 - Frames clip their content and have a white fill by default; rectangles and ellipses default to #D9D9D9; text defaults to black Inter 16px and auto-sizes to its content.
 

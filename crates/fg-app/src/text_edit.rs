@@ -17,6 +17,7 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::text_util::{range_from_utf16, range_to_utf16};
+use fg_render::text::LineShifts;
 
 actions!(
     canvas_text,
@@ -85,6 +86,9 @@ pub struct TextEdit {
     pub to_window: Affine,
     pub zoom: f64,
     dragging: bool,
+    /// Style for the next typed text, set by a style change with a collapsed
+    /// caret (Ctrl+B with nothing selected, like Figma). Cleared when the caret moves.
+    pub pending: Option<fg_model::TextStyle>,
 }
 
 impl EventEmitter<TextEditEvent> for TextEdit {}
@@ -101,6 +105,7 @@ impl TextEdit {
             to_window: Affine::IDENTITY,
             zoom: 1.0,
             dragging: false,
+            pending: None,
         };
         let len = me.content().len();
         let layout = me.layout();
@@ -124,6 +129,14 @@ impl TextEdit {
         fg_render::text::layout(&self.props().unwrap_or_default())
     }
 
+    /// Layout plus the paragraph-spacing shifts that convert its y to the drawn y.
+    fn layout_shifts(&self) -> (fg_render::text::TextLayout, LineShifts) {
+        let p = self.props().unwrap_or_default();
+        let l = fg_render::text::layout(&p);
+        let s = LineShifts::of(&p, &l);
+        (l, s)
+    }
+
     fn range(&self) -> Range<usize> {
         self.selection.text_range()
     }
@@ -133,8 +146,15 @@ impl TextEdit {
         let content = self.content();
         let range = range.start.min(content.len())..range.end.min(content.len());
         let new = format!("{}{}{}", &content[..range.start], text, &content[range.end..]);
-        let cmd: Command = serde_json::from_value(json!({"command": "update_nodes", "updates": [{"id": self.node.to_string(), "characters": new}]}))
-            .expect("valid command");
+        let id = self.node.to_string();
+        let mut commands = vec![json!({"command": "update_nodes", "updates": [{"id": id, "characters": new}]})];
+        if let Some(style) = self.pending.take().filter(|_| !text.is_empty()) {
+            // The typed text takes the pending style, in the same undo step.
+            let start = fg_model::text_style::byte_to_char(&content, range.start);
+            let end = start + text.chars().count();
+            commands.push(json!({"command": "set_text_style", "ids": [id], "start": start, "end": end, "style": style}));
+        }
+        let cmd: Command = serde_json::from_value(json!({"command": "batch", "label": "Edit text", "commands": commands})).expect("valid command");
         let _ = self.engine.borrow_mut().execute_merged(cmd, "user", Some(&self.merge_key));
         let caret = range.start + text.len();
         self.selection = Selection::from_byte_index(&self.layout(), caret, Affinity::Upstream);
@@ -143,6 +163,9 @@ impl TextEdit {
     }
 
     fn set_selection(&mut self, s: Selection, cx: &mut Context<Self>) {
+        if s != self.selection {
+            self.pending = None;
+        }
         self.selection = s;
         cx.emit(TextEditEvent::Changed);
         cx.notify();
@@ -290,6 +313,10 @@ impl TextEdit {
     }
 
     /// Selected characters (character indices, end exclusive).
+    pub fn is_collapsed(&self) -> bool {
+        self.selection.is_collapsed()
+    }
+
     pub fn char_range(&self) -> (usize, usize) {
         let content = self.content();
         let r = self.range();
@@ -299,8 +326,8 @@ impl TextEdit {
     // ---- Mouse (positions in text-local coordinates) -------------------------
 
     pub fn mouse_down(&mut self, x: f64, y: f64, shift: bool, clicks: usize, cx: &mut Context<Self>) {
-        let l = self.layout();
-        let (x, y) = (x as f32, y as f32);
+        let (l, shifts) = self.layout_shifts();
+        let (x, y) = (x as f32, shifts.to_layout(y as f32));
         let s = match clicks {
             2 => Selection::word_from_point(&l, x, y),
             3.. => Selection::line_from_point(&l, x, y),
@@ -313,7 +340,8 @@ impl TextEdit {
 
     pub fn mouse_drag(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
         if self.dragging {
-            let s = self.selection.extend_to_point(&self.layout(), x as f32, y as f32);
+            let (l, shifts) = self.layout_shifts();
+            let s = self.selection.extend_to_point(&l, x as f32, shifts.to_layout(y as f32));
             self.set_selection(s, cx);
         }
     }
@@ -345,11 +373,12 @@ impl TextEdit {
 
     /// Paints the selection highlight and caret over the canvas.
     pub fn paint(&self, window: &mut Window) {
-        let l = self.layout();
+        let (l, shifts) = self.layout_shifts();
         if self.selection.is_collapsed() {
             let w = 1.5 / self.zoom.max(0.01);
             let bb = self.selection.focus().geometry(&l, w as f32);
-            let (x0, y0, x1, mut y1) = (bb.x0, bb.y0, bb.x1, bb.y1);
+            let dy = shifts.at(((bb.y0 + bb.y1) / 2.0) as f32) as f64;
+            let (x0, y0, x1, mut y1) = (bb.x0, bb.y0 + dy, bb.x1, bb.y1 + dy);
             if y1 - y0 < 1.0 {
                 // Empty text: caret as tall as one line.
                 let p = self.props().unwrap_or_default();
@@ -357,17 +386,19 @@ impl TextEdit {
             }
             Self::fill_quad(window, self.local_rect_to_window(x0, y0, x1, y1), rgb(crate::theme::ACCENT));
         } else {
-            for (bb, _) in self.selection.geometry(&l) {
-                Self::fill_quad(window, self.local_rect_to_window(bb.x0, bb.y0, bb.x1, bb.y1), rgba(0x0d99ff55));
+            for (bb, line) in self.selection.geometry(&l) {
+                let dy = shifts.line(line) as f64;
+                Self::fill_quad(window, self.local_rect_to_window(bb.x0, bb.y0 + dy, bb.x1, bb.y1 + dy), rgba(0x0d99ff55));
             }
         }
     }
 
     fn window_bounds_for(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
-        let l = self.layout();
+        let (l, shifts) = self.layout_shifts();
         let s = Selection::new(Cursor::from_byte_index(&l, range.start, Affinity::Downstream), Cursor::from_byte_index(&l, range.end, Affinity::Upstream));
         let bb = if range.is_empty() { s.focus().geometry(&l, 1.0) } else { s.geometry(&l).first()?.0 };
-        let pts = self.local_rect_to_window(bb.x0, bb.y0, bb.x1, bb.y1);
+        let dy = shifts.at(((bb.y0 + bb.y1) / 2.0) as f32) as f64;
+        let pts = self.local_rect_to_window(bb.x0, bb.y0 + dy, bb.x1, bb.y1 + dy);
         Some(Bounds::from_corners(pts[0], pts[2]))
     }
 }
@@ -435,7 +466,8 @@ impl EntityInputHandler for TextEdit {
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         let local = self.to_window.inverse() * kurbo::Point::new(f32::from(p.x) as f64, f32::from(p.y) as f64);
-        let c = Cursor::from_point(&self.layout(), local.x as f32, local.y as f32);
+        let (l, shifts) = self.layout_shifts();
+        let c = Cursor::from_point(&l, local.x as f32, shifts.to_layout(local.y as f32));
         Some(crate::text_util::offset_to_utf16(&self.content(), c.index()))
     }
 }

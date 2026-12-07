@@ -12,6 +12,8 @@ const TEXT_KEYS: &[&str] = &[
     "italic",
     "line_height",
     "letter_spacing",
+    "paragraph_spacing",
+    "paragraph_indent",
     "text_decoration",
     "text_case",
     "text_style_ranges",

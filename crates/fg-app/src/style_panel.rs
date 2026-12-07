@@ -231,7 +231,7 @@ impl Editor {
     /// Fills of the characters selected in the text being edited (when the
     /// selection is inside `id`): the Fill section edits those instead.
     pub(crate) fn range_fills(&self, id: NodeId, cx: &gpui::App) -> Option<Vec<Paint>> {
-        let (node, _, _) = self.text_range_target(cx).filter(|t| t.0 == id)?;
+        let node = self.text_edit.as_ref().map(|(e, _)| e.read(cx).node).filter(|n| *n == id)?;
         let st = self.shown_text_style(cx)?;
         Some(st.fills.unwrap_or_else(|| self.engine.borrow().document().get(node).map(|n| n.props.fills.clone()).unwrap_or_default()))
     }

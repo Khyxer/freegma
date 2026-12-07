@@ -163,6 +163,10 @@ props! {
     line_height: Option<f64> = None,
     /// Text only: extra spacing between letters, in pixels.
     letter_spacing: f64 = 0.0,
+    /// Text only: extra space after each paragraph (a line ending in a newline), in pixels.
+    paragraph_spacing: f64 = 0.0,
+    /// Text only: indent of the first line of each paragraph, in pixels.
+    paragraph_indent: f64 = 0.0,
     /// Text only: underline or strikethrough.
     text_decoration: crate::TextDecoration = crate::TextDecoration::None,
     /// Text only: shown letter case (the characters themselves don't change).

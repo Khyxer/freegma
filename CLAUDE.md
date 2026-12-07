@@ -100,6 +100,11 @@ crates/
   Figma). `set_text_style` sin start/end cambia la capa y quita esos campos de los rangos. En el
   render cada rango con fills propios usa su brush (`TextLayout = Layout<u32>`); `text_case` se aplica
   carácter a carácter conservando la longitud en bytes (los offsets del editor siguen valiendo).
+  `paragraph_indent` usa la sangría de Parley (`each_line`). `paragraph_spacing` no existe en Parley:
+  `text::LineShifts` desplaza cada línea por los párrafos anteriores; el render, `measure` y el
+  editor (`text_edit.rs`: `to_layout` para clics, `line`/`at` para caret y selección) pasan por ahí.
+  Estilo pendiente: con el cursor sin selección, Ctrl+B o el panel guardan `TextEdit::pending`, y
+  lo siguiente que se escribe lo recibe en el mismo `batch` (se borra al mover el cursor).
 - **Selección en el canvas (como Figma):** los frames/componentes/sets de primer nivel son
   "transparentes": el clic elige el hijo directo; el frame se elige por su etiqueta de nombre, desde
   el panel de capas o si está vacío. Si el frame ya está seleccionado, arrastrar su área vacía lo
@@ -208,7 +213,8 @@ Hecho:
   pesos disponibles + cursiva, aviso de fuente que falta), `italic`, `text_decoration`, `text_case`,
   estilos mixtos por rango (`set_text_style`, `text_style_ranges`), panel que aplica a la selección
   dentro del texto (fuente, estilo, tamaño, espaciado, decoración, caso y relleno) y Ctrl+B/I/U y
-  Ctrl+Shift+X al editar; las capas de texto se nombran por su contenido;
+  Ctrl+Shift+X al editar (sin selección dejan un estilo pendiente para lo que se escriba); las capas
+  de texto se nombran por su contenido; `paragraph_spacing` y `paragraph_indent` (panel: ¶ y ⇥);
 - radios por esquina (`top_left_radius`… null = `corner_radius`; escribir `corner_radius` los
   reinicia), con campos en el panel ("Mixed" cuando difieren).
 
@@ -226,7 +232,7 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
 | Alinear, radios por esquina, constraints (8) | ~65 % (faltan constraints) |
 | Archivos y exportación (8) | ~60 % (falta SVG/PDF, import SVG, export settings en el nodo) |
 | Pulido: menús, atajos, rendimiento, pruebas a mano (4) | ~60 % |
-| Texto (10) | ~70 % (falta paragraph_spacing, listas, line_height por rango, estilo pendiente al escribir) |
+| Texto (10) | ~78 % (faltan listas, line_height por rango) |
 | Estilos y variables (10) | 0 % |
 | Grids, reglas y guías (4) | 0 % |
 
@@ -240,16 +246,15 @@ Progreso hacia "diseño funcional de uso diario" (sin prototipado ni multiplayer
      parte del texto en el canvas y cambiar fuente/tamaño/color/decoración/caso desde el panel,
      Ctrl+B/I/U, y que al escribir los rangos se muevan bien.
    Corregir lo que falle antes de seguir.
-2. Cerrar texto: `paragraph_spacing` (Parley no lo trae: desplazar líneas tras cada salto de párrafo,
-   también en caret/hit-testing de `text_edit.rs`), estilo pendiente al escribir (Ctrl+B con el
-   cursor sin selección), listas. Luego el punto 3 de la hoja de ruta: **estilos y variables**.
+2. Punto 3 de la hoja de ruta: **estilos y variables**. (Las listas de texto quedan pendientes: Parley
+   solo tiene una sangría por layout, y las listas necesitan sangría colgante por párrafo.)
 
 Hoja de ruta a 100 % (en orden):
 1. ~~Lo básico del día a día~~ (hecho el 2026-12-07, falta prueba a mano). Pendientes menores:
    duplicar páginas, reordenar páginas arrastrando, selección por rango con Shift y teclado en el
    panel de capas, autoscroll al arrastrar, multi-ventana/archivos recientes.
 2. ~~Texto: fuentes del sistema, estilos mixtos, decoración/caso~~ (hecho el 2026-12-07, falta prueba
-   a mano). Pendiente: paragraph_spacing, listas, estilo pendiente al escribir.
+   a mano). paragraph_spacing/indent y estilo pendiente hechos. Pendiente: listas.
 3. Estilos y variables (tokens, modos claro/oscuro), expuestos a agentes.
 4. Constraints, layout grids, reglas; auto layout wrap y min/max.
 5. Export SVG/PDF, export settings en el nodo, import/pegar SVG; export de código (CSS/Tailwind).
@@ -257,8 +262,8 @@ Hoja de ruta a 100 % (en orden):
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
-- Texto: sin `paragraph_spacing` ni listas; `line_height` no se puede variar por rango; Ctrl+B sin
-  selección no deja un estilo "pendiente" para lo que se escriba; el relleno degradado de un rango
+- Texto: sin listas (Parley tiene una sola sangría por layout; harían falta layouts por párrafo o
+  cajas en línea); `line_height` no se puede variar por rango; el relleno degradado de un rango
   se calcula sobre el box entero de la capa; `text_case` no cambia caracteres cuya mayúscula ocupa
   otro largo en bytes (p. ej. ß); el escaneo de fuentes tarda ~1 s (en segundo plano en la app,
   pero el primer `get_tree` headless lo paga); los documentos con fuentes del sistema se ven con la

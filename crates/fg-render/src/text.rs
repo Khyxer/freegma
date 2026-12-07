@@ -4,7 +4,7 @@
 use fg_model::text_style::{apply_case, char_to_byte};
 use fg_model::{Props, TextAlign, TextAutoResize, TextCase, TextDecoration};
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, StyleProperty,
+    Alignment, AlignmentOptions, BreakReason, FontContext, IndentOptions, FontStyle, FontWeight, Layout, LayoutContext, LineHeight, StyleProperty,
 };
 use serde::Serialize;
 use std::cell::RefCell;
@@ -187,19 +187,81 @@ pub fn layout(p: &Props) -> TextLayout {
             TextAlign::Center => Alignment::Center,
             TextAlign::Right => Alignment::Right,
         };
-        // Alignment is applied while breaking lines, so it must be set first.
+        // Alignment and indent are applied while breaking lines, so they must be set first.
         layout.set_alignment(align, AlignmentOptions::default());
+        if p.paragraph_indent != 0.0 {
+            layout.set_text_indent(p.paragraph_indent as f32, IndentOptions { each_line: true, hanging: false });
+        }
         layout.break_all_lines(max);
         layout
     })
 }
 
+/// Paragraph spacing, which Parley doesn't do: every line is drawn moved
+/// down by the spacing of the paragraphs before it. Positions in the Parley
+/// layout ("layout y") and as drawn ("display y") convert through this.
+pub struct LineShifts {
+    /// Per line: (top, bottom) in layout y, and its shift.
+    lines: Vec<(f32, f32, f32)>,
+}
+
+impl LineShifts {
+    pub fn new(l: &TextLayout, spacing: f64) -> Self {
+        let mut shift = 0.0;
+        let mut lines = Vec::new();
+        for line in l.lines() {
+            let m = line.metrics();
+            lines.push((m.block_min_coord, m.block_max_coord, shift));
+            if line.break_reason() == BreakReason::Explicit {
+                shift += spacing as f32;
+            }
+        }
+        Self { lines }
+    }
+
+    pub fn of(p: &Props, l: &TextLayout) -> Self {
+        Self::new(l, p.paragraph_spacing)
+    }
+
+    /// Extra height added by the spacing.
+    pub fn total(&self) -> f32 {
+        self.lines.last().map_or(0.0, |l| l.2)
+    }
+
+    /// Shift of line `i`.
+    pub fn line(&self, i: usize) -> f32 {
+        self.lines.get(i).map_or(0.0, |l| l.2)
+    }
+
+    /// Shift of the line at layout y `y`.
+    pub fn at(&self, y: f32) -> f32 {
+        self.lines.iter().find(|l| y < l.1).or(self.lines.last()).map_or(0.0, |l| l.2)
+    }
+
+    /// Display y → layout y. A point in the gap after a paragraph belongs to
+    /// that paragraph's last line.
+    pub fn to_layout(&self, y: f32) -> f32 {
+        let mut prev: Option<&(f32, f32, f32)> = None;
+        for l in &self.lines {
+            if y < l.0 + l.2 {
+                return match prev {
+                    Some(p) => (y - p.2).min(p.1 - 0.01),
+                    None => y - l.2,
+                };
+            }
+            prev = Some(l);
+        }
+        prev.map_or(y, |p| y - p.2)
+    }
+}
+
 /// Size a text box should have for its content and auto-resize mode.
 pub fn measure(p: &Props) -> (f64, f64) {
     let l = layout(p);
+    let h = l.height() as f64 + LineShifts::of(p, &l).total() as f64;
     match p.text_auto_resize {
-        TextAutoResize::WidthAndHeight => ((l.width() as f64).ceil(), (l.height() as f64).ceil()),
-        TextAutoResize::Height => (p.width, (l.height() as f64).ceil()),
+        TextAutoResize::WidthAndHeight => ((l.width() as f64).ceil(), h.ceil()),
+        TextAutoResize::Height => (p.width, h.ceil()),
         TextAutoResize::None => (p.width, p.height),
     }
 }
@@ -223,6 +285,34 @@ mod tests {
         assert_eq!(inter.weights, vec![100, 200, 300, 400, 500, 600, 700, 800, 900]);
         assert!(inter.italic);
         assert!(has_font("inter") && !has_font("No Such Font 123"));
+    }
+
+    #[test]
+    fn paragraph_spacing_shifts_following_paragraphs() {
+        let base = Props { characters: "One two\nThree\n".into(), ..fg_model::NodeKind::Text.default_props() };
+        let l = layout(&base);
+        assert_eq!(l.lines().count(), 3, "trailing newline gives an empty last line");
+        let p = Props { paragraph_spacing: 10.0, ..base.clone() };
+        let s = LineShifts::of(&p, &layout(&p));
+        assert_eq!((s.line(0), s.line(1), s.line(2), s.total()), (0.0, 10.0, 20.0, 20.0));
+        assert_eq!(measure(&p).1, (measure(&base).1 + 20.0));
+        // A point in the gap after the first paragraph maps into its line.
+        let first = l.lines().next().unwrap().metrics().block_max_coord;
+        assert!(s.to_layout(first + 5.0) < first);
+        let second_top = l.lines().nth(1).unwrap().metrics().block_min_coord;
+        assert_eq!(s.to_layout(second_top + 12.0), second_top + 2.0);
+    }
+
+    #[test]
+    fn paragraph_indent_moves_first_lines() {
+        let base = Props { characters: "A\nB".into(), ..fg_model::NodeKind::Text.default_props() };
+        let p = Props { paragraph_indent: 24.0, ..base.clone() };
+        let l = layout(&p);
+        for line in l.lines() {
+            let x = line.runs().next().map(|_| line.metrics().offset).unwrap();
+            assert!(x >= 24.0, "line not indented: {x}");
+        }
+        assert_eq!(measure(&p).0, measure(&base).0 + 24.0);
     }
 
     #[test]

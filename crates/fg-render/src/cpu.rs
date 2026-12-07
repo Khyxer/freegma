@@ -513,6 +513,7 @@ impl CpuRenderer {
 
     fn draw_text(&mut self, doc: &Document, p: &fg_model::Props, t: Affine) {
         let layout = crate::text::layout(p);
+        let shifts = crate::text::LineShifts::of(p, &layout);
         // Brush 0 = the layer's fills; brush i + 1 = fills of style range i.
         let groups = std::iter::once((0u32, &p.fills))
             .chain(p.text_style_ranges.iter().enumerate().filter_map(|(i, r)| r.style.fills.as_ref().map(|f| (i as u32 + 1, f))));
@@ -520,14 +521,14 @@ impl CpuRenderer {
             for paint in fills.iter().filter(|p| p.is_visible()) {
                 if let Paint::Solid { color, opacity, .. } = paint {
                     self.ctx.set_paint(to_color(*color, *opacity as f32));
-                    self.fill_glyphs(&layout, t, brush);
+                    self.fill_glyphs(&layout, &shifts, t, brush);
                     continue;
                 }
                 // Gradient: paint the text box, keeping only what falls inside the glyphs.
                 self.ctx.set_transform(Affine::IDENTITY);
                 self.ctx.push_layer(None, None, None, None, None);
                 self.ctx.set_paint(AlphaColor::<Srgb>::BLACK);
-                self.fill_glyphs(&layout, t, brush);
+                self.fill_glyphs(&layout, &shifts, t, brush);
                 self.ctx.set_transform(Affine::IDENTITY);
                 self.ctx.push_layer(None, Some(BlendMode::new(Mix::Normal, Compose::SrcIn)), None, None, None);
                 let pad = p.font_size;
@@ -541,9 +542,9 @@ impl CpuRenderer {
 
     /// Draws the glyphs (and underlines/strikethroughs) of `layout` that use
     /// `brush`, with the current paint.
-    fn fill_glyphs(&mut self, layout: &crate::text::TextLayout, t: Affine, brush: u32) {
-        self.ctx.set_transform(t);
-        for line in layout.lines() {
+    fn fill_glyphs(&mut self, layout: &crate::text::TextLayout, shifts: &crate::text::LineShifts, t: Affine, brush: u32) {
+        for (i, line) in layout.lines().enumerate() {
+            self.ctx.set_transform(t * Affine::translate((0.0, shifts.line(i) as f64)));
             for item in line.items() {
                 let parley::PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let style = run.style();

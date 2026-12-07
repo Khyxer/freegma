@@ -202,7 +202,11 @@ impl Editor {
             let te = edit.read(cx);
             let n = doc.get(te.node)?;
             let (start, end) = te.char_range();
-            return Some(text_style::range_style(&n.props, start, end));
+            let mut st = text_style::range_style(&n.props, start, end);
+            if let Some(p) = &te.pending {
+                st.merge(p);
+            }
+            return Some(st);
         }
         e.selection()
             .iter()
@@ -214,9 +218,6 @@ impl Editor {
 
     /// Ctrl+B / Ctrl+I / Ctrl+U / Ctrl+Shift+X while editing text.
     pub(crate) fn toggle_text_style(&mut self, t: TextToggle, cx: &mut Context<Self>) {
-        if self.text_range_target(cx).is_none() {
-            return;
-        }
         let st = self.shown_text_style(cx).unwrap_or_default();
         let style = match t {
             TextToggle::Bold => {
@@ -265,6 +266,18 @@ impl Editor {
     /// Applies text style properties (a `TextStyle` as JSON) to the selected
     /// characters while editing text, otherwise to every selected text layer.
     pub(crate) fn apply_text_style(&mut self, style: Value, cx: &mut Context<Self>) {
+        if let Some((edit, _)) = &self.text_edit
+            && edit.read(cx).is_collapsed()
+        {
+            // Caret without a selection: the style waits for the next typed text.
+            let Ok(style) = serde_json::from_value::<TextStyle>(style) else { return };
+            edit.update(cx, |e, cx| {
+                e.pending.get_or_insert_default().merge(&style);
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
         if let Some((id, start, end)) = self.text_range_target(cx) {
             self.run(json!({"command": "set_text_style", "ids": [id.to_string()], "start": start, "end": end, "style": style}), cx);
             return;
