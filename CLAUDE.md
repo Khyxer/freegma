@@ -329,8 +329,8 @@ Hoja de ruta a 100 % (en orden):
 Fuera del 100 % de uso diario: prototipado; multiplayer y servidor; versión web.
 
 Deuda conocida:
-- Texto: sin listas (Parley tiene una sola sangría por layout; harían falta layouts por párrafo o
-  cajas en línea); el relleno degradado de un rango
+- Texto: sin listas (Parley tiene una sola sangría por layout; las cajas en línea de Parley 0.14
+  exigen un U+FFFC dentro del texto, lo que obligaría a mapear offsets en editor, rangos y hit-testing); el relleno degradado de un rango
   se calcula sobre el box entero de la capa; `text_case` no cambia caracteres cuya mayúscula ocupa
   otro largo en bytes (p. ej. ß); el escaneo de fuentes tarda ~1 s (en segundo plano en la app,
   pero el primer `get_tree` headless lo paga); los documentos con fuentes del sistema se ven con la
