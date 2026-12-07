@@ -227,6 +227,21 @@ impl FreegmaServer {
         self.call(Command::MoveNodes(p.0), &peer).await
     }
 
+    #[tool(description = "Restack layers among their siblings: BRING_TO_FRONT, BRING_FORWARD, SEND_BACKWARD, SEND_TO_BACK.")]
+    async fn reorder_nodes(&self, p: Parameters<ReorderNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::ReorderNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Align layers' edges or centers (to their combined bounds, or a single layer within its parent frame). Skips locked and auto layout children.")]
+    async fn align_nodes(&self, p: Parameters<AlignNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::AlignNodes(p.0), &peer).await
+    }
+
+    #[tool(description = "Space layers evenly along an axis (equal gaps between the outermost ones, or an exact spacing).")]
+    async fn distribute_nodes(&self, p: Parameters<DistributeNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        self.call(Command::DistributeNodes(p.0), &peer).await
+    }
+
     #[tool(description = "Duplicate layers (with children). Copies go right above each original, moved by offset_x/offset_y.")]
     async fn duplicate_nodes(&self, p: Parameters<DuplicateNodesParams>, peer: Peer<RoleServer>) -> Result<CallToolResult, ErrorData> {
         self.call(Command::DuplicateNodes(p.0), &peer).await

@@ -12,8 +12,10 @@
 //! File: Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Shift+E export PNG ·
 //! Ctrl+Shift+C copy as PNG. Unsaved changes are copied to a recovery file every few seconds.
 
+mod actions;
 mod assets;
 mod canvas;
+mod context_menu;
 mod editor;
 mod file_ops;
 mod image_import;

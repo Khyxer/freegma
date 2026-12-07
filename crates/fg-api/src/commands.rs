@@ -108,6 +108,61 @@ pub struct MoveNodesParams {
     pub keep_position: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReorderKind {
+    BringToFront,
+    BringForward,
+    SendBackward,
+    SendToBack,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReorderNodesParams {
+    /// Layers to restack among their siblings (each within its own parent).
+    pub ids: Vec<NodeRef>,
+    /// BRING_TO_FRONT / SEND_TO_BACK go to the top / bottom; BRING_FORWARD / SEND_BACKWARD move one step.
+    pub order: ReorderKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AlignKind {
+    Left,
+    HorizontalCenter,
+    Right,
+    Top,
+    VerticalCenter,
+    Bottom,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlignNodesParams {
+    /// Layers to align. Several align to their combined bounds; a single layer aligns within its parent frame.
+    pub ids: Vec<NodeRef>,
+    pub align: AlignKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DistributeNodesParams {
+    /// Layers to space out (at least 2), in their current order along the axis.
+    pub ids: Vec<NodeRef>,
+    pub axis: Axis,
+    /// Exact gap in pixels, starting from the first layer. Default: equal gaps between the first and last layers (needs 3+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DuplicateNodesParams {
@@ -362,7 +417,7 @@ fn batch_commands_schema(_: &mut SchemaGenerator) -> Schema {
         "items": {
             "type": "object",
             "properties": {"command": {"type": "string", "enum": [
-                "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "duplicate_nodes",
+                "create_nodes", "update_nodes", "delete_nodes", "move_nodes", "reorder_nodes", "align_nodes", "distribute_nodes", "duplicate_nodes",
                 "group_nodes", "ungroup_nodes", "boolean_operation", "flatten_nodes", "create_component", "create_instance", "detach_instance",
                 "reset_overrides", "combine_as_variants", "set_variant", "add_component_property",
                 "remove_component_property", "set_component_properties", "create_page",
@@ -385,6 +440,9 @@ pub enum Command {
     UpdateNodes(UpdateNodesParams),
     DeleteNodes(DeleteNodesParams),
     MoveNodes(MoveNodesParams),
+    ReorderNodes(ReorderNodesParams),
+    AlignNodes(AlignNodesParams),
+    DistributeNodes(DistributeNodesParams),
     DuplicateNodes(DuplicateNodesParams),
     GroupNodes(GroupNodesParams),
     UngroupNodes(UngroupNodesParams),
@@ -420,6 +478,9 @@ impl Command {
                 | Command::UpdateNodes(_)
                 | Command::DeleteNodes(_)
                 | Command::MoveNodes(_)
+                | Command::ReorderNodes(_)
+                | Command::AlignNodes(_)
+                | Command::DistributeNodes(_)
                 | Command::DuplicateNodes(_)
                 | Command::GroupNodes(_)
                 | Command::UngroupNodes(_)
@@ -450,6 +511,9 @@ impl Command {
             Command::UpdateNodes(_) => "update_nodes",
             Command::DeleteNodes(_) => "delete_nodes",
             Command::MoveNodes(_) => "move_nodes",
+            Command::ReorderNodes(_) => "reorder_nodes",
+            Command::AlignNodes(_) => "align_nodes",
+            Command::DistributeNodes(_) => "distribute_nodes",
             Command::DuplicateNodes(_) => "duplicate_nodes",
             Command::GroupNodes(_) => "group_nodes",
             Command::UngroupNodes(_) => "ungroup_nodes",

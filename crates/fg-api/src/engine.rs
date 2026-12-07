@@ -1148,6 +1148,63 @@ fn normalize_vectors(tx: &mut Tx) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// New order of `children` (bottom to top) after restacking `ids` among them.
+fn restack(children: &[NodeId], ids: &[NodeId], order: ReorderKind) -> Vec<NodeId> {
+    let sel = |c: &NodeId| ids.contains(c);
+    match order {
+        ReorderKind::BringToFront => children.iter().filter(|c| !sel(c)).chain(children.iter().filter(|c| sel(c))).copied().collect(),
+        ReorderKind::SendToBack => children.iter().filter(|c| sel(c)).chain(children.iter().filter(|c| !sel(c))).copied().collect(),
+        ReorderKind::BringForward => {
+            let mut v = children.to_vec();
+            // From the top down, a selected layer swaps with the unselected one above it.
+            for i in (0..v.len().saturating_sub(1)).rev() {
+                if sel(&v[i]) && !sel(&v[i + 1]) {
+                    v.swap(i, i + 1);
+                }
+            }
+            v
+        }
+        ReorderKind::SendBackward => {
+            let mut v = children.to_vec();
+            for i in 1..v.len() {
+                if sel(&v[i]) && !sel(&v[i - 1]) {
+                    v.swap(i, i - 1);
+                }
+            }
+            v
+        }
+    }
+}
+
+/// Layers that align/distribute may move: not locked, not placed by an auto
+/// layout parent, and not inside another layer of the same request.
+fn movable_layers(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
+    ids.iter()
+        .copied()
+        .filter(|id| {
+            let Some(n) = doc.get(*id) else { return false };
+            let in_flow = n.parent.and_then(|p| doc.get(p)).is_some_and(|p| p.props.layout_mode != fg_model::LayoutMode::None)
+                && n.props.layout_positioning == fg_model::LayoutPositioning::Auto;
+            !n.props.locked && !in_flow && !ids.iter().any(|o| o != id && doc.is_ancestor(*o, *id))
+        })
+        .collect()
+}
+
+/// Moves a layer by `d` in page coordinates (its parent may be rotated).
+/// Returns whether it moved.
+fn shift_on_page(tx: &mut Tx, id: NodeId, d: kurbo::Vec2) -> Result<bool, ApiError> {
+    if d.hypot() < 1e-9 {
+        return Ok(false);
+    }
+    let n = tx.doc.node(id)?;
+    let parent_t = n.parent.map_or(kurbo::Affine::IDENTITY, |p| tx.doc.page_transform(p));
+    let [a, b, c, dd, _, _] = parent_t.inverse().as_coeffs();
+    let local = kurbo::Vec2::new(a * d.x + c * d.y, b * d.x + dd * d.y);
+    let patch = PropsPatch { x: Some(round3(n.props.x + local.x)), y: Some(round3(n.props.y + local.y)), ..Default::default() };
+    tx.apply(Op::Set { id, patch: Box::new(patch) })?;
+    Ok(true)
+}
+
 /// x/y/rotation that give a layer the local transform `local` (translation
 /// plus rotation about the box center, see `Node::local_transform`).
 fn placement(p: &fg_model::Props, local: kurbo::Affine) -> PropsPatch {
@@ -1368,6 +1425,83 @@ fn run(tx: &mut Tx, cmd: Command) -> Result<Value, ApiError> {
                 }
             }
             json!({"moved": ids.len()})
+        }
+        Command::ReorderNodes(p) => {
+            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            let mut parents: Vec<NodeId> = ids.iter().filter_map(|id| tx.doc.get(*id).and_then(|n| n.parent)).collect();
+            parents.sort();
+            parents.dedup();
+            let mut moved = 0;
+            for parent in parents {
+                guard_structure(tx.doc, parent, "reorder layers in")?;
+                let current = tx.doc.node(parent)?.children.clone();
+                let target = restack(&current, &ids, p.order);
+                // Fixing positions bottom-up: everything below `i` is already in place.
+                for (i, id) in target.iter().enumerate() {
+                    if tx.doc.node(parent)?.children.get(i) != Some(id) {
+                        tx.apply(Op::Move { id: *id, parent, index: i })?;
+                        moved += 1;
+                    }
+                }
+            }
+            json!({"moved": moved})
+        }
+        Command::AlignNodes(p) => {
+            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            let movable = movable_layers(tx.doc, &ids);
+            let target = match ids.as_slice() {
+                // One layer: within its parent frame (nothing to align to on the page).
+                [one] => {
+                    let parent = tx.doc.node(*one)?.parent.ok_or(fg_model::DocumentError::Root)?;
+                    if tx.doc.node(parent)?.kind == NodeKind::Page {
+                        return Err(ApiError::Invalid("a single layer aligns within its parent frame; this one is on the page".into()));
+                    }
+                    tx.doc.page_bounds(parent)
+                }
+                _ => ids.iter().filter_map(|id| tx.doc.page_bounds(*id)).reduce(|a, b| a.union(b)),
+            };
+            let Some(t) = target else { return Ok(json!({"moved": 0})) };
+            let mut moved = 0;
+            for id in movable {
+                let Some(b) = tx.doc.page_bounds(id) else { continue };
+                let d = match p.align {
+                    AlignKind::Left => kurbo::Vec2::new(t.x0 - b.x0, 0.0),
+                    AlignKind::HorizontalCenter => kurbo::Vec2::new(t.center().x - b.center().x, 0.0),
+                    AlignKind::Right => kurbo::Vec2::new(t.x1 - b.x1, 0.0),
+                    AlignKind::Top => kurbo::Vec2::new(0.0, t.y0 - b.y0),
+                    AlignKind::VerticalCenter => kurbo::Vec2::new(0.0, t.center().y - b.center().y),
+                    AlignKind::Bottom => kurbo::Vec2::new(0.0, t.y1 - b.y1),
+                };
+                moved += usize::from(shift_on_page(tx, id, d)?);
+            }
+            json!({"moved": moved})
+        }
+        Command::DistributeNodes(p) => {
+            let ids = p.ids.iter().map(|r| tx.resolve(r)).collect::<Result<Vec<_>, _>>()?;
+            let mut items: Vec<(NodeId, kurbo::Rect)> = movable_layers(tx.doc, &ids).into_iter().filter_map(|id| Some((id, tx.doc.page_bounds(id)?))).collect();
+            let horizontal = p.axis == Axis::Horizontal;
+            let lo = |r: &kurbo::Rect| if horizontal { (r.x0, r.width()) } else { (r.y0, r.height()) };
+            items.sort_by(|a, b| lo(&a.1).0.total_cmp(&lo(&b.1).0));
+            let gap = match p.spacing {
+                Some(s) if items.len() >= 2 => s,
+                None if items.len() >= 3 => {
+                    let (first, last) = (&items[0].1, &items[items.len() - 1].1);
+                    let span = if horizontal { last.x1 - first.x0 } else { last.y1 - first.y0 };
+                    let sizes: f64 = items.iter().map(|(_, r)| lo(r).1).sum();
+                    (span - sizes) / (items.len() - 1) as f64
+                }
+                _ => return Err(ApiError::Invalid("distribute needs 3 or more layers (or 2 with a spacing)".into())),
+            };
+            let mut pos = lo(&items[0].1).0;
+            let mut moved = 0;
+            for (id, r) in &items {
+                let (start, len) = lo(r);
+                let delta = pos - start;
+                let d = if horizontal { kurbo::Vec2::new(delta, 0.0) } else { kurbo::Vec2::new(0.0, delta) };
+                moved += usize::from(shift_on_page(tx, *id, d)?);
+                pos += len + gap;
+            }
+            json!({"moved": moved, "spacing": round3(gap)})
         }
         Command::DuplicateNodes(p) => {
             let offset = (p.offset_x.unwrap_or(0.0), p.offset_y.unwrap_or(0.0));

@@ -3,7 +3,7 @@
 
 use crate::text_field::TextField;
 use crate::theme::*;
-use gpui::{Entity, SharedString, div, prelude::*, px, rgb, svg};
+use gpui::{Context, Entity, SharedString, Window, div, prelude::*, px, rgb, svg};
 
 /// Title of a left-panel group (Pages, Layers).
 pub(crate) fn section_title(title: &'static str) -> gpui::Div {
@@ -95,3 +95,13 @@ pub(crate) fn toggle(id: impl Into<SharedString>, label: &'static str, active: b
         .hover(|s| s.text_color(rgb(TEXT)))
         .child(label)
 }
+
+/// Plain text tooltip.
+pub(crate) struct Tooltip(pub SharedString);
+
+impl gpui::Render for Tooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px(px(8.)).py(px(4.)).rounded(px(4.)).bg(rgb(BG_PANEL)).border_1().border_color(rgb(BORDER)).text_color(rgb(TEXT)).text_size(px(11.)).child(self.0.clone())
+    }
+}
+

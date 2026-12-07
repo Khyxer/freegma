@@ -254,6 +254,12 @@ impl Editor {
                         e.select(sel);
                         cx.notify();
                     }))
+                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        if !this.engine.borrow().selection().contains(&id) {
+                            this.engine.borrow_mut().select(vec![id]);
+                        }
+                        this.open_context_menu(ev.position, crate::context_menu::selection_menu(), cx);
+                    }))
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| DragPreview { label: d.label.clone() }))
                     .on_drag_move::<LayerDrag>(cx.listener(move |this, ev: &DragMoveEvent<LayerDrag>, _, cx| {
                         if !ev.bounds.contains(&ev.event.position) {
@@ -352,6 +358,9 @@ impl Editor {
                     .hover(|s| s.bg(rgb(BG_HOVER)))
                     .drag_over::<LayerDrag>(|s, _, _, _| s.bg(rgb(BG_SELECTED)))
                     .on_drop(cx.listener(move |this, d: &LayerDrag, _, cx| this.drop_on_page(&d.ids, id, cx)))
+                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        this.open_context_menu(ev.position, crate::context_menu::page_menu(id), cx);
+                    }))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
                             return this.start_rename(id, window, cx);

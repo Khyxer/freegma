@@ -49,6 +49,40 @@ impl Editor {
         if dirty { format!("{name} •") } else { name }
     }
 
+    /// Align and distribute buttons (top of the properties panel, like Figma).
+    fn align_bar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::actions::Action;
+        use crate::tools::*;
+        let buttons = [
+            (Action::AlignLeft, ICON_ALIGN_LEFT),
+            (Action::AlignHCenter, ICON_ALIGN_HCENTER),
+            (Action::AlignRight, ICON_ALIGN_RIGHT),
+            (Action::AlignTop, ICON_ALIGN_TOP),
+            (Action::AlignVCenter, ICON_ALIGN_VCENTER),
+            (Action::AlignBottom, ICON_ALIGN_BOTTOM),
+            (Action::DistributeH, ICON_DISTRIBUTE_H),
+            (Action::DistributeV, ICON_DISTRIBUTE_V),
+        ];
+        let mut row = div().flex().items_center().justify_between().px(px(12.)).py(px(8.)).border_b_1().border_color(rgb(BORDER));
+        for (i, (action, icon)) in buttons.into_iter().enumerate() {
+            let enabled = self.action_available(action);
+            let tip = match action.shortcut_label() {
+                Some(k) => format!("{} ({k})", action.label()),
+                None => action.label().to_string(),
+            };
+            let button = svg_button(format!("align-{i}"), icon)
+                .size(px(24.))
+                .when(!enabled, |d| d.opacity(0.35))
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone().into())).into())
+                .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| this.perform(action, window, cx))));
+            row = row.child(button);
+            if i == 5 {
+                row = row.child(div().w(px(1.)).h(px(16.)).bg(rgb(BORDER)));
+            }
+        }
+        row
+    }
+
     /// Main component / instance info and actions.
     fn component_section(&mut self, n: &Node, cx: &mut Context<Self>) -> gpui::Div {
         let id = n.id;
@@ -404,6 +438,9 @@ impl Editor {
             (sel, (page, bg), activity)
         };
         let mut panel = div().id("props").w(px(260.)).h_full().flex().flex_col().overflow_y_scroll().border_l_1().border_color(rgb(BORDER));
+        if !selection.is_empty() {
+            panel = panel.child(self.align_bar(cx));
+        }
 
         match selection.as_slice() {
             [] => {

@@ -76,6 +76,7 @@ Working efficiently
 - Build whole structures in one create_nodes call using nested "children". Give nodes a "ref" and refer to them as "$ref" later in the same request.
 - Use batch to combine several commands into one atomic, undoable step.
 - duplicate_nodes copies layers (e.g. repeat a card), group_nodes/ungroup_nodes organize them. GROUPs always resize to fit their children.
+- Outside auto layout, align_nodes / distribute_nodes line layers up and space them; reorder_nodes changes stacking.
 - After changing something visual, call render on the frame you edited to check the result.
 - Errors are descriptive and nothing is applied when a request fails; fix the request and retry.
 "##;
@@ -178,6 +179,47 @@ mod tests {
         let err = exec(&mut e, json!({"command": "delete_nodes", "ids": ["1:1"]})).unwrap_err();
         assert!(err.to_string().contains("at least one page"), "{err}");
         assert_eq!(e.document().pages().len(), 1);
+    }
+
+    #[test]
+    fn reorder_align_distribute() {
+        let mut e = Engine::new(Document::new(1));
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [
+            {"type": "RECTANGLE", "name": "a", "x": 0, "y": 0, "width": 10, "height": 10},
+            {"type": "RECTANGLE", "name": "b", "x": 30, "y": 5, "width": 20, "height": 10},
+            {"type": "RECTANGLE", "name": "c", "x": 100, "y": 20, "width": 10, "height": 30},
+            {"type": "RECTANGLE", "name": "d", "x": 0, "y": 0, "width": 5, "height": 5},
+        ]}))
+        .unwrap();
+        let names = |e: &Engine| -> Vec<String> {
+            let doc = e.document();
+            doc.get(e.current_page()).unwrap().children.iter().map(|c| doc.get(*c).unwrap().props.name.clone()).collect()
+        };
+        let xy = |e: &Engine, id: &str| {
+            let p = &e.document().get(id.parse().unwrap()).unwrap().props;
+            (p.x, p.y)
+        };
+        exec(&mut e, json!({"command": "reorder_nodes", "ids": ["1:2", "1:3"], "order": "BRING_FORWARD"})).unwrap();
+        assert_eq!(names(&e), ["c", "a", "b", "d"]);
+        exec(&mut e, json!({"command": "reorder_nodes", "ids": ["1:5"], "order": "SEND_TO_BACK"})).unwrap();
+        assert_eq!(names(&e), ["d", "c", "a", "b"]);
+        exec(&mut e, json!({"command": "reorder_nodes", "ids": ["1:5", "1:2"], "order": "BRING_TO_FRONT"})).unwrap();
+        assert_eq!(names(&e), ["c", "b", "d", "a"]);
+
+        exec(&mut e, json!({"command": "align_nodes", "ids": ["1:2", "1:3", "1:4"], "align": "BOTTOM"})).unwrap();
+        assert_eq!((xy(&e, "1:2").1, xy(&e, "1:3").1, xy(&e, "1:4").1), (40.0, 40.0, 20.0));
+        exec(&mut e, json!({"command": "distribute_nodes", "ids": ["1:2", "1:3", "1:4"], "axis": "HORIZONTAL"})).unwrap();
+        // Span 0..110, sizes 40: gaps of 35.
+        assert_eq!((xy(&e, "1:2").0, xy(&e, "1:3").0, xy(&e, "1:4").0), (0.0, 45.0, 100.0));
+        let r = exec(&mut e, json!({"command": "distribute_nodes", "ids": ["1:2", "1:3"], "axis": "HORIZONTAL", "spacing": 8})).unwrap();
+        assert_eq!((xy(&e, "1:3").0, r["spacing"].as_f64()), (18.0, Some(8.0)));
+        assert!(exec(&mut e, json!({"command": "align_nodes", "ids": ["1:2"], "align": "LEFT"})).is_err(), "alone on the page");
+
+        // Inside a rotated frame a single layer aligns to the frame (in page space).
+        exec(&mut e, json!({"command": "create_nodes", "nodes": [{"type": "FRAME", "x": 200, "y": 0, "width": 100, "height": 100,
+            "children": [{"type": "RECTANGLE", "ref": "r", "x": 10, "y": 10, "width": 20, "height": 20}]}]})).unwrap();
+        exec(&mut e, json!({"command": "align_nodes", "ids": ["1:7"], "align": "RIGHT"})).unwrap();
+        assert_eq!(xy(&e, "1:7"), (80.0, 10.0));
     }
 
     #[test]

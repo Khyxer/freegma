@@ -80,6 +80,8 @@ pub struct Editor {
     pub(crate) pen: Option<crate::pen::Pen>,
     /// Vector whose points are being edited.
     pub(crate) vector_edit: Option<VectorEdit>,
+    /// Open right-click menu.
+    pub(crate) context_menu: Option<crate::context_menu::ContextMenu>,
     /// Layer or page being renamed in the left panel.
     pub(crate) renaming: Option<NodeId>,
     /// Where dragged layers would drop in the layers panel.
@@ -162,6 +164,7 @@ impl Editor {
             pen: None,
             vector_edit: None,
             renaming: None,
+            context_menu: None,
             layer_drop: None,
             recovery_version: None,
             export_scale: 1.0,
@@ -252,7 +255,17 @@ impl Editor {
         format!("{kind}-{}", self.gesture_seq)
     }
 
+    /// Frames the selection, or the page content when nothing is selected.
     pub(crate) fn fit(&mut self) {
+        self.fit_to(true);
+    }
+
+    /// Frames all the page content (Shift+1).
+    pub(crate) fn fit_page(&mut self) {
+        self.fit_to(false);
+    }
+
+    fn fit_to(&mut self, selection_first: bool) {
         let b = self.canvas_bounds.get();
         let (w, h) = (f32::from(b.size.width) as f64, f32::from(b.size.height) as f64);
         if w <= 0.0 {
@@ -260,7 +273,7 @@ impl Editor {
         }
         let engine = self.engine.borrow();
         let doc = engine.document();
-        let sel_bounds = engine.selection().iter().filter_map(|id| doc.page_bounds(*id)).reduce(|a, b| a.union(b));
+        let sel_bounds = if selection_first { engine.selection().iter().filter_map(|id| doc.page_bounds(*id)).reduce(|a, b| a.union(b)) } else { None };
         let bounds = sel_bounds.or_else(|| fg_render::page_content_bounds(doc, engine.current_page()));
         self.camera.set(match bounds {
             Some(b) => Camera::fit(b, w, h, 64.0, 1.0),
@@ -481,6 +494,13 @@ impl Editor {
         let ctrl = m.control || m.platform;
         let key = ev.keystroke.key.as_str();
         let sel: Vec<String> = self.engine.borrow().selection().iter().map(|s| s.to_string()).collect();
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            cx.notify();
+            if key == "escape" {
+                return;
+            }
+        }
         if self.pen.is_some() && matches!(key, "enter" | "escape") {
             self.finish_pen(cx);
             self.set_tool(Tool::Move);
@@ -491,68 +511,11 @@ impl Editor {
             cx.notify();
             return;
         }
+        if let Some(a) = crate::actions::Action::from_keys(key, ctrl, m.shift, m.alt) {
+            self.perform(a, window, cx);
+            return;
+        }
         match key {
-            "z" if ctrl && m.shift => {
-                self.run(json!({"command": "redo"}), cx);
-            }
-            "z" if ctrl => {
-                self.run(json!({"command": "undo"}), cx);
-            }
-            "y" if ctrl => {
-                self.run(json!({"command": "redo"}), cx);
-            }
-            "s" if ctrl && m.shift => self.save_as(cx),
-            "s" if ctrl => self.save(cx),
-            "n" if ctrl => self.new_document(window, cx),
-            "r" if ctrl && sel.len() == 1 => {
-                let id = self.engine.borrow().selection().first().copied();
-                if let Some(id) = id {
-                    self.start_rename(id, window, cx);
-                }
-            }
-            "o" if ctrl => self.open_dialog(window, cx),
-            "e" if ctrl && m.shift => self.export_selection(cx),
-            "c" if ctrl && m.shift => self.copy_as_png(cx),
-            "d" if ctrl && !sel.is_empty() => self.duplicate(cx),
-            "e" if ctrl && !sel.is_empty() => {
-                self.run(json!({"command": "flatten_nodes", "ids": sel}), cx);
-            }
-            "m" if ctrl && m.alt && !sel.is_empty() => self.use_as_mask(sel, cx),
-            "k" if ctrl && m.shift => self.place_image_dialog(cx),
-            "k" if ctrl && m.alt && !sel.is_empty() => {
-                if let Some(r) = self.run(json!({"command": "create_component", "ids": sel}), cx)
-                    && let Some(id) = r["id"].as_str().and_then(|s| s.parse().ok())
-                {
-                    self.engine.borrow_mut().select(vec![id]);
-                }
-            }
-            "b" if ctrl && m.alt && !sel.is_empty() => {
-                self.run(json!({"command": "detach_instance", "ids": sel}), cx);
-            }
-            "g" if ctrl && m.shift && !sel.is_empty() => {
-                self.run(json!({"command": "ungroup_nodes", "ids": sel}), cx);
-            }
-            "g" if ctrl && m.alt && !sel.is_empty() => {
-                self.run(json!({"command": "group_nodes", "ids": sel, "type": "FRAME", "name": "Frame"}), cx);
-            }
-            "g" if ctrl && !sel.is_empty() => {
-                self.run(json!({"command": "group_nodes", "ids": sel}), cx);
-            }
-            "c" if ctrl && !sel.is_empty() => self.copy(cx),
-            "x" if ctrl && !sel.is_empty() => {
-                self.copy(cx);
-                self.run(json!({"command": "delete_nodes", "ids": sel}), cx);
-            }
-            "v" if ctrl => self.paste(cx),
-            "a" if ctrl => {
-                let mut e = self.engine.borrow_mut();
-                let page = e.current_page();
-                let all = e.document().node(page).map(|p| p.children.clone()).unwrap_or_default();
-                e.select(all);
-            }
-            "backspace" | "delete" if !sel.is_empty() => {
-                self.run(json!({"command": "delete_nodes", "ids": sel}), cx);
-            }
             "escape" => {
                 self.tool = Tool::Move;
                 let mut e = self.engine.borrow_mut();
@@ -600,21 +563,8 @@ impl Editor {
                 };
                 self.run_merged(json!({"command": "update_nodes", "updates": updates}), Some("nudge"), cx);
             }
-            "a" if m.shift && !ctrl && !sel.is_empty() => self.add_auto_layout(cx),
             "1" if m.alt => self.assets_tab_open = false,
             "2" if m.alt => self.assets_tab_open = true,
-            "1" if m.shift => self.fit(),
-            "2" if m.shift => {
-                self.fit();
-            }
-            "0" if m.shift || ctrl => {
-                let mut c = self.camera.get();
-                let b = self.canvas_bounds.get();
-                c.zoom_at(f32::from(b.size.width) as f64 / 2.0, f32::from(b.size.height) as f64 / 2.0, 1.0 / c.zoom);
-                self.camera.set(c);
-            }
-            "=" | "+" if ctrl || m.shift => self.zoom_center(2f64.sqrt()),
-            "-" if ctrl || m.shift => self.zoom_center(1.0 / 2f64.sqrt()),
             "space" => {
                 self.space_down = true;
                 self.cursor = CursorStyle::OpenHand;
@@ -630,7 +580,7 @@ impl Editor {
 
     /// Ctrl+D: top-level frames are placed to the right (like Figma), other
     /// layers are duplicated in place.
-    fn duplicate(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn duplicate(&mut self, cx: &mut Context<Self>) {
         let (ids, offset_x) = {
             let e = self.engine.borrow();
             let doc = e.document();
@@ -652,7 +602,7 @@ impl Editor {
     }
 
     /// Copies the selection as a Freegma clipboard payload (create_nodes specs).
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
         let nodes: Vec<Value> = {
             let e = self.engine.borrow();
             e.selection().iter().filter_map(|id| fg_api::tree::node_spec(e.document(), *id)).collect()
@@ -663,7 +613,7 @@ impl Editor {
 
     /// Pastes Freegma layers into the selected frame (or the page). Plain text
     /// becomes a text layer.
-    fn paste(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
         let images = self.clipboard_images(cx);
         if !images.is_empty() {
             return self.place_images(images, None, cx);
@@ -752,7 +702,7 @@ impl Editor {
         self.engine.borrow_mut().select(vec![frame]);
     }
 
-    fn zoom_center(&mut self, factor: f64) {
+    pub(crate) fn zoom_center(&mut self, factor: f64) {
         let mut c = self.camera.get();
         let b = self.canvas_bounds.get();
         c.zoom_at(f32::from(b.size.width) as f64 / 2.0, f32::from(b.size.height) as f64 / 2.0, factor);
@@ -761,7 +711,7 @@ impl Editor {
 
     /// Ctrl+Alt+M: groups the selection with its bottom-most layer as the mask
     /// (like Figma's "Use as mask"). One undo step.
-    fn use_as_mask(&mut self, sel: Vec<String>, cx: &mut Context<Self>) {
+    pub(crate) fn use_as_mask(&mut self, sel: Vec<String>, cx: &mut Context<Self>) {
         let bottom = {
             let e = self.engine.borrow();
             let doc = e.document();
@@ -1037,6 +987,27 @@ impl Editor {
             }
         }
         cx.notify();
+    }
+
+    /// Right click on the canvas: select what's under the mouse (unless it's
+    /// already selected) and open the context menu.
+    fn on_right_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.stop_text_edit(window, cx);
+        self.finish_pen(cx);
+        self.vector_edit = None;
+        let p = self.page_point(ev.position);
+        let hit = self.hit_test(p, ev.modifiers.control || ev.modifiers.platform);
+        {
+            let mut e = self.engine.borrow_mut();
+            match hit {
+                Some(id) if !e.selection().contains(&id) => e.select(vec![id]),
+                None => e.select(vec![]),
+                _ => {}
+            }
+        }
+        let entries = if self.engine.borrow().selection().is_empty() { crate::context_menu::canvas_menu() } else { crate::context_menu::selection_menu() };
+        self.open_context_menu(ev.position, entries, cx);
     }
 
     fn mouse_down_select(&mut self, ev: &MouseDownEvent, p: KPoint, window: &mut Window, cx: &mut Context<Self>) {
@@ -1836,6 +1807,7 @@ impl Render for Editor {
         let props = self.properties_panel(window, cx);
         let toolbar = self.toolbar(cx);
         let presence = self.presence_bar(cx);
+        let menu = self.render_context_menu(cx);
         if self.agents.values().any(|(_, w)| w.is_some_and(|w| w.elapsed() < AGENT_ACTIVE)) {
             self.wake_after(Duration::from_millis(500), cx); // so "working" turns off on time
         }
@@ -1866,6 +1838,7 @@ impl Render for Editor {
                     .on_scroll(cx.listener(Self::on_scroll))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
@@ -1904,6 +1877,7 @@ impl Render for Editor {
                     }),
             )
             .child(props)
+            .children(menu)
     }
 }
 
